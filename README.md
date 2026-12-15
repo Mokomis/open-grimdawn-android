@@ -77,6 +77,16 @@ Any expansions or DLCs you own can be imported inside your main PC folder, from 
 | **Loyalist Packs 1–4 & Backer Medals** | Bundled inside base `v1.3` archives | All meshes, textures, icons, and DBR records ship inside `database.arz` & `resources/*.arc`. Because Android has no Steam client to verify cosmetic DLC ownership, **transferring a PC save where you have already claimed those items is the only way to use Loyalist Packs 1–4 and Backer Medals on Android** (Crucible and `gdx1–gdx3` work directly from their imported folders without needing a save transfer). Claim them on PC first, then bring your `save/` over via **Import Saves (Restore)**. |
 | **Grim Dawn Soundtrack** | `Grim Dawn Soundtrack/` | Standalone audio albums; optional and not needed by the game engine |
 
+### Mod Compatibility (What Works & What Doesn't)
+
+- **Mods That Work (`mods/<modname>/` & `settings/text_en/`):**
+  - Standard Grim Dawn mods built strictly out of game data — `.arz` databases, `.arc` asset archives, custom maps, textures, audio, text overrides, and **Lua 5.1** scripts (launched via **Custom Game**), provided the mod supports Grim Dawn `v1.3`.
+  - Examples of supported mod types: total conversions & mastery packs (**Reign of Terror**, **Dawn of Masteries**, **Grimarillion**), balance/drop mods (**Smash N Grab**), text/UI color overrides (**Rainbow Filter** via `settings/text_en/`), custom campaigns, and community translations.
+- **Mods & External Tools That Will NOT Work on Android:**
+  - Any Windows `.exe` launcher, `.dll` injector, x86/x64 runtime memory patcher, or DirectX overlay hook — Open Grim Dawn runs as a statically translated native ARM64 Android app, not a Windows x86/x64 process.
+  - Incompatible tools: **Grim Internals**, **DPYes**, **Grim Dawn Item Assistant (GDIA)** live background sync, **ReShade / SpecialK / GrimCam**, and live Windows memory trainers.
+  - **GD Stash / GD Defiler:** These desktop tools will not run on Android directly, but you can export your saves (**Export Saves (Backup)**), edit characters/stash on a PC, and restore them via **Import Saves (Restore)**.
+
 ---
 
 ## Installation, Storage & Save Management
