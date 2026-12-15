@@ -44,12 +44,36 @@ void *host_reserve(size_t size)
     return p == MAP_FAILED ? NULL : p;
 }
 
-int host_commit(void *p, size_t size) { return mprotect(p, size, PROT_READ | PROT_WRITE) == 0; }
+static size_t host_page_size(void)
+{
+    static size_t ps = 0;
+    if (!ps) {
+        long v = sysconf(_SC_PAGESIZE);
+        ps = (v > 0 && (v & (v - 1)) == 0) ? (size_t)v : 4096u;
+    }
+    return ps;
+}
+
+int host_commit(void *p, size_t size)
+{
+    if (!size) return 1;
+    size_t ps = host_page_size();
+    uintptr_t start = (uintptr_t)p;
+    uintptr_t lo = start & ~(uintptr_t)(ps - 1u);
+    uintptr_t hi = (start + size + ps - 1u) & ~(uintptr_t)(ps - 1u);
+    return mprotect((void *)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE) == 0;
+}
 
 int host_decommit(void *p, size_t size)
 {
-    madvise(p, size, MADV_DONTNEED);
-    return mprotect(p, size, PROT_NONE) == 0;
+    if (!size) return 1;
+    size_t ps = host_page_size();
+    uintptr_t start = (uintptr_t)p;
+    uintptr_t lo = (start + ps - 1u) & ~(uintptr_t)(ps - 1u);
+    uintptr_t hi = (start + size) & ~(uintptr_t)(ps - 1u);
+    if (hi <= lo) return 1;
+    madvise((void *)lo, (size_t)(hi - lo), MADV_DONTNEED);
+    return mprotect((void *)lo, (size_t)(hi - lo), PROT_NONE) == 0;
 }
 
 /* ---- locks, time, threads ---- */

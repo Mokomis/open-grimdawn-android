@@ -191,8 +191,11 @@ public final class OgdSetupActivity extends Activity {
         if (!forceSetup && isBaseInstalled(selectedRoot)) {
             saveGameRoot(this, selectedRoot);
             ApplicationExitInfo crash = OgdCrashReportActivity.findUnseenCrash(this);
-            if (crash != null) {
-                OgdCrashReportActivity.markCrashSeen(this, crash.getTimestamp());
+            boolean startupCrash = OgdCrashReportActivity.wasStartupCrash(this);
+            if (crash != null || startupCrash) {
+                if (crash != null) {
+                    OgdCrashReportActivity.markCrashSeen(this, crash.getTimestamp());
+                }
                 Intent cr = new Intent(this, OgdCrashReportActivity.class);
                 cr.putExtra(OgdCrashReportActivity.EXTRA_FROM_CRASH, true);
                 if (selectedRoot != null) cr.putExtra(EXTRA_GAME_ROOT, selectedRoot.getAbsolutePath());
@@ -964,6 +967,7 @@ public final class OgdSetupActivity extends Activity {
 
     private void launchGame() {
         saveGameRoot(this, selectedRoot);
+        OgdCrashReportActivity.markLaunchStarted(this);
         Intent intent = new Intent(this, OgdActivity.class);
         if (selectedRoot != null) {
             intent.putExtra(EXTRA_GAME_ROOT, selectedRoot.getAbsolutePath());

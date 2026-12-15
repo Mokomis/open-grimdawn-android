@@ -3,6 +3,8 @@ package org.opengrimdawn.android;
 import android.app.NativeActivity;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.WindowManager;
 
@@ -13,11 +15,21 @@ import java.io.File;
  * launch OgdSetupActivity cleanly for Steam & GOG file / DLC management.
  */
 public final class OgdActivity extends NativeActivity {
+    private final Handler launchClearHandler = new Handler(Looper.getMainLooper());
+    private final Runnable launchClearRunnable = () -> OgdCrashReportActivity.clearLaunchStarted(this);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyImmersiveMode();
+        launchClearHandler.postDelayed(launchClearRunnable, 15000L);
+    }
+
+    @Override
+    protected void onDestroy() {
+        launchClearHandler.removeCallbacks(launchClearRunnable);
+        super.onDestroy();
     }
 
     @Override

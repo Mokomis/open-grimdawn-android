@@ -47,6 +47,7 @@ public final class OgdCrashReportActivity extends Activity {
     static final String EXTRA_FROM_CRASH = "from_crash";
     static final String GITHUB_ISSUES_URL = "https://github.com/Mokomis/open-grimdawn-android/issues/new";
     private static final String PREF_LAST_CRASH_TS = "last_seen_crash_ts";
+    private static final String PREF_LAUNCH_IN_PROGRESS = "launch_in_progress";
     private static final long LOG_LIMIT = 4L * 1024 * 1024;
     private static final long TRACE_LIMIT = 2L * 1024 * 1024;
 
@@ -72,7 +73,9 @@ public final class OgdCrashReportActivity extends Activity {
             boolean isCrash = (r == ApplicationExitInfo.REASON_CRASH_NATIVE
                     || r == ApplicationExitInfo.REASON_CRASH
                     || r == ApplicationExitInfo.REASON_ANR
-                    || r == ApplicationExitInfo.REASON_LOW_MEMORY);
+                    || r == ApplicationExitInfo.REASON_LOW_MEMORY
+                    || r == ApplicationExitInfo.REASON_SIGNALED
+                    || (r == ApplicationExitInfo.REASON_EXIT_SELF && latest.getStatus() != 0));
             if (!isCrash) return null;
             SharedPreferences prefs = ctx.getSharedPreferences(OgdSetupActivity.PREFS_NAME, MODE_PRIVATE);
             long seen = prefs.getLong(PREF_LAST_CRASH_TS, 0L);
@@ -90,6 +93,32 @@ public final class OgdCrashReportActivity extends Activity {
                 .edit()
                 .putLong(PREF_LAST_CRASH_TS, timestamp)
                 .apply();
+    }
+
+    static void markLaunchStarted(Context ctx) {
+        if (ctx == null) return;
+        ctx.getSharedPreferences(OgdSetupActivity.PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(PREF_LAUNCH_IN_PROGRESS, true)
+                .commit();
+    }
+
+    static void clearLaunchStarted(Context ctx) {
+        if (ctx == null) return;
+        ctx.getSharedPreferences(OgdSetupActivity.PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(PREF_LAUNCH_IN_PROGRESS, false)
+                .apply();
+    }
+
+    static boolean wasStartupCrash(Context ctx) {
+        if (ctx == null) return false;
+        SharedPreferences prefs = ctx.getSharedPreferences(OgdSetupActivity.PREFS_NAME, MODE_PRIVATE);
+        boolean active = prefs.getBoolean(PREF_LAUNCH_IN_PROGRESS, false);
+        if (active) {
+            prefs.edit().putBoolean(PREF_LAUNCH_IN_PROGRESS, false).commit();
+        }
+        return active;
     }
 
     private static String exitReasonName(int reason) {
@@ -204,11 +233,29 @@ public final class OgdCrashReportActivity extends Activity {
         row2.addView(copyBtn, b3);
 
         boolean canLaunch = fromCrash && gameRoot != null && OgdSetupActivity.isBaseInstalled(gameRoot);
+        Button setupBtn = new Button(this);
+        setupBtn.setText("Open Setup");
+        OgdDialogs.styleChoiceButton(setupBtn, false);
+        setupBtn.setOnClickListener(v -> {
+            Intent intent = new Intent(this, OgdSetupActivity.class);
+            intent.putExtra("force_setup", true);
+            if (gameRoot != null) {
+                intent.putExtra(OgdSetupActivity.EXTRA_GAME_ROOT, gameRoot.getAbsolutePath());
+            }
+            startActivity(intent);
+            finish();
+        });
+        LinearLayout.LayoutParams b4Setup = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        b4Setup.leftMargin = gap;
+        row2.addView(setupBtn, b4Setup);
+
         Button closeOrPlayBtn = new Button(this);
         closeOrPlayBtn.setText(canLaunch ? "Launch Game" : "Close");
         OgdDialogs.styleChoiceButton(closeOrPlayBtn, false);
         closeOrPlayBtn.setOnClickListener(v -> {
             if (canLaunch) {
+                OgdCrashReportActivity.markLaunchStarted(this);
                 Intent intent = new Intent(this, OgdActivity.class);
                 intent.putExtra(OgdSetupActivity.EXTRA_GAME_ROOT, gameRoot.getAbsolutePath());
                 startActivity(intent);
