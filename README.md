@@ -7,6 +7,8 @@
 Android compatibility runtime and native Vulkan renderer for **Grim Dawn**, built with static x86-to-ARM64 binary translation, a native Direct3D 11 → Vulkan 1.1/1.2/1.3 graphics backend, XInput gamepad & virtual mouse controls, an in-game Dear ImGui settings overlay, custom UI font support, and POSIX LAN multiplayer.
 
 > **Legal Notice:** Open Grim Dawn contains **zero** copyrighted Grim Dawn assets, databases, shaders, audio, or executables. You must supply your own legitimately owned PC copy of Grim Dawn (**Steam or GOG**, patched to **`v1.3`**).
+>
+> **Interested in how the port works under the hood?** Jump down to [Technical Deep Dive: Engine & Translation Architecture](#technical-deep-dive-engine--translation-architecture) or read [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 
@@ -25,6 +27,7 @@ Android compatibility runtime and native Vulkan renderer for **Grim Dawn**, buil
 - [Troubleshooting & Known Limitations](#troubleshooting--known-limitations)
 - [Building & Signing from Source](#building--signing-from-source)
 - [Third-Party Libraries & Font Credits](#third-party-libraries--font-credits)
+- [Technical Deep Dive: Engine & Translation Architecture](#technical-deep-dive-engine--translation-architecture)
 - [License & Architecture](#license--architecture)
 
 ---
@@ -255,6 +258,42 @@ python3 tools/build_apk.py \
 - **[stb_image / stb_truetype](https://github.com/nothings/stb)** (MIT / Public Domain) — Image & TTF font rasterization
 - **Bundled Optional UI Fonts (SIL Open Font License 1.1):**
   - *Alegreya Sans*, *Atkinson Hyperlegible*, *Inter*, *Lexend*
+
+---
+
+## Technical Deep Dive: Engine & Translation Architecture
+
+Rather than running Grim Dawn inside an emulator or Wine container, Open Grim Dawn **statically translates** the 32-bit x86 game binaries to native **ARM64 C** and runs them directly against a purpose-built native Vulkan and Android host runtime inside `libgrimdawn.so`.
+
+### 1. Static x86-to-ARM64 Translation & Guest Memory Layout
+Grim Dawn cleanly isolates all graphics, input, and audio calls inside three thin hardware plugin DLLs (`Direct3D11.dll`, `DirectInput.dll`, `DS8Sound.dll`), leaving `Grim Dawn.exe`, `Engine.dll`, and `Game.dll` with zero direct DX/audio OS dependencies. At launch, all 6 32-bit PE32 modules are mapped at non-overlapping guest base addresses (`OgdPeRebaser.java` applies `HIGHLOW` base relocations directly on-device during PC import):
+
+| PE32 Module | Mapped Base | Role |
+|---|---|---|
+| `Grim Dawn.exe` | `0x00400000` | Game executable entry (`WinMain`) & top-level loop |
+| `Engine.dll` | `0x10000000` | World engine, simulation, UI, audio/render plugin loader |
+| `Game.dll` | `0x11000000` | Gameplay rules, skills, loot, quests, Crucible & expansions |
+| `Direct3D11.dll` | `0x12000000` | Grim Dawn D3D11 renderer plugin |
+| `DirectInput.dll` | `0x12100000` | Grim Dawn input plugin |
+| `DS8Sound.dll` | `0x12200000` | Grim Dawn audio plugin |
+
+- **Native ARM64 Compilation (`tools/build_android_so.py`):** All 300+ lifted translation units are compiled with `-march=armv8-a -moutline-atomics` and linked statically against `libc++` into `libgrimdawn.so`, with `CPUID` dispatching strictly along SSE/SSE2 paths and full PE TLS + Win32 exception-handling support.
+- **Cross-Module IAT & HLE Dispatch (`ogd_android_main.c`):** Resolves cross-DLL exports at load time while routing external OS/middleware imports into native ARM64 C implementations.
+
+### 2. Direct3D 11 → Vulkan 1.1/1.2/1.3 Renderer (`native/vulkan/`, `native/runtime/oa_dxbc.c`)
+- **DXBC → SPIR-V Translation & Precompiled Shaders:** Converts Grim Dawn's `vs_5_0`/`ps_5_0` DXBC bytecode from `Shaders.arc` into Vulkan SPIR-V at runtime and serves precompiled internal D3D shaders (`Simple`, `Internal`, `Textured`, `Colored`, `DSResolve`) via `d3dcompiler_43.dll` HLE without needing an HLSL compiler on Android.
+- **Vulkan Dynamic Rendering & Fallbacks:** Supports Vulkan 1.3 core dynamic rendering with automatic fallback to `VK_KHR_dynamic_rendering`, `VK_EXT_extended_dynamic_state`, and `D32_SFLOAT` depth formats on Vulkan 1.1/1.2 drivers.
+- **Mali-Safe Texture Pipeline:** Detects hardware `textureCompressionBC` support; when missing (or forced via `scaling.ini`), `oa_vk_bc_decode.inc` decodes BC1–BC5 blocks to `RGBA8` in software (with optional mip-0 skip via `sw_bc_half_res` for `4×` less RAM).
+- **Post-Processing & Overlay:** Runs optional 3D render scaling (`SGSR v1/v2`, `FSR 1.0`, `NPU QuickSRNet`), `OLED` debanding/tonemapping, swapchain `FIFO`/`Mailbox` pacing, and renders the **Dear ImGui** overlay (`oa_imgui_vk.inc`) natively into the final swapchain pass.
+
+### 3. Native Android HLE Host (`native/runtime/`, `native/android/`)
+- **Win32 & UCRT (`rt_kernel32.c`, `rt_sync.c`, `ogd_win32_stubs.c`, `ogd_ucrt.c`):** Bridges file I/O (including `My Games/Grim Dawn` save-path redirection under `<game_root>`), virtual memory, threads, synchronization primitives, C++ STL/UCRT calls, `zlib` (`zlibwapi.dll`), image decoding (`FreeImage` → `stb_image`), and `libvorbisfile` (`Ogg` streaming) directly to Android/Bionic.
+- **DirectSound8 Software Mixer (`ogd_dsound.c` → AAudio):** Preserves guest `DS8SoundSystem` and Ogg streaming threads, mixing 16-bit PCM buffers at 48 kHz with live **Dialogue Boost**, **Ambient Ducking** during speech, **3D Distance Rolloff**, and automatic zero-latency muting on Android pause/background/sleep.
+- **Native Lua 5.1.5 Bridge (`ogd_lua51.c`):** Runs native ARM64 PUC-Rio Lua 5.1.5 with `X86Ctx` CFunction trampolines so UI/quest/mod scripts execute at full native speed.
+- **POSIX LAN Networking (`ogd_winsock.c`):** Maps `ws2_32.dll` / `wsock32.dll` / `iphlpapi.dll` to real Android POSIX sockets (`getifaddrs` interface discovery + `ISteamMatchmakingServerListResponse` refresh dispatch) for local Wi-Fi LAN & Direct IP play without Steamworks.
+- **UI Fonts & Input (`ogd_gdi_font.inc`, `ogd_android_main.c`):** Intercepts Grim Dawn's `.fnt` (`FNTD`) bitmap font generator with `stb_truetype` rasterization of bundled SIL OFL `.ttf` fonts, and translates Android gamepad/touch events into `XInput`, `DInput`, Skill Tree D-pad pulses, `Camera & Dash Smoothing`, and the `R3` Virtual Mouse cursor.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete module import/export tables and early analysis breakdown.
 
 ---
 
