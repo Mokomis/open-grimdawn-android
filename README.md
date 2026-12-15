@@ -42,8 +42,10 @@ Open Grim Dawn has been developed and extensively verified live on:
 *In-game Crucible session running on AYN Odin 3 Portal with OLED grading, crisp Atkinson Hyperlegible font, and top-left `Menu [L3+R3]` pill.*
 
 ### Measured Performance (AYN Odin 3 Portal)
-- **Everything Maxed Out (`100% Native` `1920×1080`, `OLED Rich`, max in-game graphics):** Averages around **~50–60+ FPS** in heavy 3D scenes (such as the dense Fangs of Asterkarn campfire/snow backdrop and active Crucible combat) and scales higher in lighter areas and interiors.
-- **120 Hz / Uncapped FPS Settings (`FPS Cap: Uncapped / 120 FPS`, `FIFO` VSync, `Camera & Dash Smoothing`):** Reaches **~120 FPS** in menus, UI, and loading screens (`120.6 FPS` measured) and delivers smooth high-refresh pacing in lighter gameplay zones; in dense combat/heavy 3D areas, throughput is governed primarily by Grim Dawn's legacy CPU/draw-call workload rather than Adreno 830 GPU headroom.
+- **In-Game (Everything Maxed Out, `100% Native 1920×1080`, `OLED Rich`, `Uncapped / 120 Hz` `FIFO`):**
+  - **Heavy combat / dense scenes (~900–1,300+ draw calls/frame, e.g. Crucible):** **~60–70 FPS** (`61.8–70.7 FPS` measured)
+  - **Standard exploration & lighter areas (~500–700 draw calls/frame):** **~80–97 FPS** (`81.0–97.2 FPS` measured)
+  - **Why it doesn't stay locked at 120 FPS in dense combat:** Grim Dawn's legacy engine is CPU/draw-call bound in heavy fights rather than GPU-limited on Adreno 830. Setting a **60 FPS Cap** gives rock-steady frame pacing with lower heat and better battery life.
 - **Other Devices:** Mid-range Snapdragon and ARM Mali handhelds/phones should use the **Medium (Balanced)** (`60 FPS` cap, `83%` 3D scale) or **Low (Budget)** (`30 FPS` cap, `67%` 3D scale, Half-Res Software BC) presets for steady frame pacing and lower thermals.
 
 ### Minimum & Recommended Requirements
