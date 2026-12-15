@@ -1,0 +1,1618 @@
+/*
+ * Android NativeActivity entry point for Open Grim Dawn (ARM64 + Vulkan).
+ */
+#define _GNU_SOURCE
+#include "rt.h"
+
+#include <android/asset_manager.h>
+#include <android/input.h>
+#include <android/keycodes.h>
+#include <android/log.h>
+#include <android/native_window.h>
+#include <android_native_app_glue.h>
+#include <dlfcn.h>
+#include <jni.h>
+#include <math.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <ctype.h>
+
+#include "oa_android_window_lifecycle.h"
+
+extern const X86FnEntry x86_fns_grimdawn[];
+extern const uint32_t x86_fns_grimdawn_count;
+extern const X86FnEntry x86_fns_engine[];
+extern const uint32_t x86_fns_engine_count;
+extern const X86FnEntry x86_fns_game[];
+extern const uint32_t x86_fns_game_count;
+extern const X86FnEntry x86_fns_direct3d11[];
+extern const uint32_t x86_fns_direct3d11_count;
+extern const X86FnEntry x86_fns_directinput[];
+extern const uint32_t x86_fns_directinput_count;
+extern const X86FnEntry x86_fns_ds8sound[];
+extern const uint32_t x86_fns_ds8sound_count;
+
+void rt_kernel32_register(void);
+void rt_sync_register(void);
+void rt_dinput_register(void);
+void ogd_ucrt_register(void);
+void ogd_win32_register(void);
+void ogd_dsound_register(void);
+void ogd_dsound_set_muted(int muted);
+void ogd_lua51_register(void);
+void ogd_d3dcompile_register(void);
+void oa_graphics_register(void);
+void oa_vk_android_initialize_log(const char *path);
+void ogd_register_pe_tls(uint32_t base);
+void oa_initialize_new_thread_tls(RtThread *t);
+void host_install_fault_handler(void);
+
+void rt_android_set_window(ANativeWindow *w);
+void rt_android_set_foreground(int in_front);
+void rt_android_key(uint32_t vk, uint32_t scan, int extended, int down);
+void rt_android_char(uint32_t ch);
+void rt_android_mouse_move(int x, int y);
+void rt_android_mouse_button(int button, int down, int x, int y);
+void ogd_android_get_mouse(int *x, int *y, uint8_t buttons[3]);
+void rt_android_pad(uint32_t index, int connected, uint16_t buttons, uint8_t lt, uint8_t rt,
+                    int16_t lx, int16_t ly, int16_t rx, int16_t ry);
+
+#include "../ui/ogd_imgui_menu.h"
+
+extern void ogd_audio_set_dialogue_boost(float v);
+extern void ogd_audio_set_duck_floor(float v);
+extern void ogd_audio_set_rolloff_scale(float v);
+
+static struct android_app *g_app;
+static ANativeActivity *g_ogd_activity;
+static pthread_t g_guest_thread;
+static int g_guest_started;
+
+const char *rt_data_root(void)
+{
+    return getenv("OGD_GAME_ROOT");
+}
+
+static void ogd_android_get_game_root(ANativeActivity *act, char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0) return;
+    out[0] = '\0';
+    if (!act || !act->vm || !act->clazz) return;
+    JNIEnv *env = NULL;
+    int attached = 0;
+    jint rc = (*act->vm)->GetEnv(act->vm, (void **)&env, JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if ((*act->vm)->AttachCurrentThread(act->vm, &env, NULL) != JNI_OK) return;
+        attached = 1;
+    } else if (rc != JNI_OK || !env) {
+        return;
+    }
+    jclass act_cls = (*env)->GetObjectClass(env, act->clazz);
+    if (act_cls) {
+        jmethodID mid = (*env)->GetMethodID(env, act_cls, "getGameRoot", "()Ljava/lang/String;");
+        if (mid) {
+            jstring jpath = (jstring)(*env)->CallObjectMethod(env, act->clazz, mid);
+            if (jpath) {
+                const char *utf = (*env)->GetStringUTFChars(env, jpath, NULL);
+                if (utf) {
+                    snprintf(out, out_cap, "%s", utf);
+                    (*env)->ReleaseStringUTFChars(env, jpath, utf);
+                }
+                (*env)->DeleteLocalRef(env, jpath);
+            }
+        }
+        (*env)->DeleteLocalRef(env, act_cls);
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+}
+
+static void ogd_android_call_void_method(const char *method_name)
+{
+    ANativeActivity *act = g_ogd_activity;
+    if (!act || !act->vm || !act->clazz || !method_name) return;
+    JNIEnv *env = NULL;
+    int attached = 0;
+    jint rc = (*act->vm)->GetEnv(act->vm, (void **)&env, JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if ((*act->vm)->AttachCurrentThread(act->vm, &env, NULL) != JNI_OK) return;
+        attached = 1;
+    } else if (rc != JNI_OK || !env) {
+        return;
+    }
+    jclass act_cls = (*env)->GetObjectClass(env, act->clazz);
+    if (act_cls) {
+        jmethodID mid = (*env)->GetMethodID(env, act_cls, method_name, "()V");
+        if (mid) (*env)->CallVoidMethod(env, act->clazz, mid);
+        (*env)->DeleteLocalRef(env, act_cls);
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+}
+
+__attribute__((visibility("hidden"))) void ogd_android_open_setup(void)
+{
+    ogd_android_call_void_method("openSetup");
+}
+
+__attribute__((visibility("hidden"))) void ogd_android_open_crash_report(void)
+{
+    ogd_android_call_void_method("openCrashReport");
+}
+
+__attribute__((visibility("hidden"))) void ogd_android_open_url(const char *url)
+{
+    if (!url || !*url) return;
+    ANativeActivity *act = g_ogd_activity;
+    if (!act || !act->vm || !act->clazz) return;
+    JNIEnv *env = NULL;
+    int attached = 0;
+    jint rc = (*act->vm)->GetEnv(act->vm, (void **)&env, JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if ((*act->vm)->AttachCurrentThread(act->vm, &env, NULL) != JNI_OK) return;
+        attached = 1;
+    } else if (rc != JNI_OK || !env) {
+        return;
+    }
+    jstring jurl = (*env)->NewStringUTF(env, url);
+    jstring jaction = (*env)->NewStringUTF(env, "android.intent.action.VIEW");
+    jclass uri_cls = (*env)->FindClass(env, "android/net/Uri");
+    jclass intent_cls = (*env)->FindClass(env, "android/content/Intent");
+    jclass act_cls = (*env)->GetObjectClass(env, act->clazz);
+    if (jurl && jaction && uri_cls && intent_cls && act_cls) {
+        jmethodID parse_mid = (*env)->GetStaticMethodID(env, uri_cls, "parse", "(Ljava/lang/String;)Landroid/net/Uri;");
+        jmethodID intent_init = (*env)->GetMethodID(env, intent_cls, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V");
+        jmethodID add_flags = (*env)->GetMethodID(env, intent_cls, "addFlags", "(I)Landroid/content/Intent;");
+        jmethodID start_act = (*env)->GetMethodID(env, act_cls, "startActivity", "(Landroid/content/Intent;)V");
+        if (parse_mid && intent_init && start_act) {
+            jobject uri = (*env)->CallStaticObjectMethod(env, uri_cls, parse_mid, jurl);
+            if (!(*env)->ExceptionCheck(env) && uri) {
+                jobject intent = (*env)->NewObject(env, intent_cls, intent_init, jaction, uri);
+                if (!(*env)->ExceptionCheck(env) && intent) {
+                    if (add_flags) {
+                        (*env)->CallObjectMethod(env, intent, add_flags, (jint)0x10000000 /* FLAG_ACTIVITY_NEW_TASK */);
+                    }
+                    if (!(*env)->ExceptionCheck(env)) {
+                        (*env)->CallVoidMethod(env, act->clazz, start_act, intent);
+                    }
+                    (*env)->DeleteLocalRef(env, intent);
+                }
+                (*env)->DeleteLocalRef(env, uri);
+            }
+        }
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (jurl) (*env)->DeleteLocalRef(env, jurl);
+    if (jaction) (*env)->DeleteLocalRef(env, jaction);
+    if (uri_cls) (*env)->DeleteLocalRef(env, uri_cls);
+    if (intent_cls) (*env)->DeleteLocalRef(env, intent_cls);
+    if (act_cls) (*env)->DeleteLocalRef(env, act_cls);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+}
+static _Atomic int g_buf_width = 1280;
+static _Atomic int g_buf_height = 720;
+static atomic_int g_vmouse_on = 0;
+static atomic_int g_vmouse_ix = 960;
+static atomic_int g_vmouse_iy = 540;
+static float g_vmouse_x = 960.0f, g_vmouse_y = 540.0f;
+static float g_vmouse_vx = 0.0f, g_vmouse_vy = 0.0f;
+
+__attribute__((visibility("hidden"))) void ogd_vmouse_set(int enabled)
+{
+    atomic_store_explicit(&g_vmouse_on, enabled ? 1 : 0, memory_order_release);
+}
+static uint8_t g_vmouse_btn_l = 0, g_vmouse_btn_r = 0;
+
+/* ---- Runtime hooks & host-bridging helpers ---- */
+int rt_stub_for(const char *dll, const char *name, HleFn *fn, uint8_t *nargs, int *is_data)
+{
+    (void)fn;
+    (void)nargs;
+    if (!strcasecmp(dll, "msvcp140.dll") &&
+        (strstr(name, "@@2") != NULL || strstr(name, "@@3") != NULL)) {
+        *is_data = 1;
+        return 1;
+    }
+    return 0;
+}
+
+void *rt_user32_host_hwnd(uint32_t hwnd)
+{
+    return hwnd ? (void *)(uintptr_t)hwnd : NULL;
+}
+
+uint32_t rt_user32_guest_hwnd(void *host_hwnd)
+{
+    return (uint32_t)(uintptr_t)host_hwnd;
+}
+
+int oa_android_buffer_width(void)  { return atomic_load(&g_buf_width); }
+int oa_android_buffer_height(void) { return atomic_load(&g_buf_height); }
+
+void rt_ue_request_turn(int degrees) { (void)degrees; }
+void rt_ue_set_fov(float degrees)    { (void)degrees; }
+void veil_tablet_wake_input(void)    {}
+int veil_tablet_gameplay_active(void) { return 1; }
+
+/* ---- Runtime compatibility hooks for rt_core / rt_sync / rt_kernel32 ---- */
+int oa_diagnostics_enabled = 0;
+void rt_ue_fov_tick(void) {}
+void rt_ue_bones_tick(void) {}
+void rt_ue_achievements_tick(void) {}
+void rt_ue_font_tick(void) {}
+void rt_ue_aspect_tick(void) {}
+void rt_ue_debug_throw(X86Ctx *ctx) { (void)ctx; }
+void rt_ue_dump_names(const char *pattern) { (void)pattern; }
+void rt_ue_fov_probe(void) {}
+
+/* ---- Vulkan performance flags & Amalur UI stubs not used by Grim Dawn ---- */
+int oa_fast_pass_batches = 1;
+int oa_fast_draw_preparation = 1;
+int oa_fast_mapping = 1;
+int oa_fast_map_registry = 1;
+int oa_direct_constant_upload = 1;
+int oa_present_headroom_mailbox = 0;
+
+static pthread_once_t g_prime_once = PTHREAD_ONCE_INIT;
+static unsigned g_prime_cpus[8];
+static unsigned g_prime_count;
+static unsigned g_prime_cap;
+static _Atomic int32_t g_ogd_main_tid;
+static _Atomic int32_t g_ogd_rt_tid;
+
+static void ogd_apply_main_affinity(void)
+{
+    if (g_prime_count > 0) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(g_prime_cpus[0], &set);
+        if (sched_setaffinity(0, sizeof(set), &set) == 0) {
+            rt_log("OGD_PERF: pinned main thread tid=%d to prime core cpu%u (mask=0x%x cap=%u)",
+                   (int)gettid(), g_prime_cpus[0], 1u << g_prime_cpus[0], g_prime_cap);
+        } else {
+            rt_log("OGD_PERF: sched_setaffinity main cpu%u failed", g_prime_cpus[0]);
+        }
+    }
+}
+
+static void ogd_discover_prime_cpus(void)
+{
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
+        rt_log("OGD_PERF: sched_getaffinity failed");
+        return;
+    }
+
+    unsigned max_cap = 0, min_cap = ~0u;
+    unsigned tmp[8];
+    unsigned count = 0;
+
+    for (unsigned cpu = 0; cpu < CPU_SETSIZE && cpu < 32; ++cpu) {
+        if (!CPU_ISSET(cpu, &allowed)) continue;
+        unsigned cap = 0;
+        int ok = 0;
+        char path[128];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%u/cpu_capacity", cpu);
+        FILE *f = fopen(path, "r");
+        if (f) {
+            ok = (fscanf(f, "%u", &cap) == 1 && cap > 0);
+            fclose(f);
+        }
+        if (!ok) {
+            snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%u/cpufreq/cpuinfo_max_freq", cpu);
+            f = fopen(path, "r");
+            if (f) {
+                ok = (fscanf(f, "%u", &cap) == 1 && cap > 0);
+                fclose(f);
+            }
+        }
+        if (!ok) continue;
+
+        if (cap < min_cap) min_cap = cap;
+        if (cap > max_cap) {
+            max_cap = cap;
+            count = 0;
+        }
+        if (cap == max_cap && count < 8) {
+            tmp[count++] = cpu;
+        }
+    }
+
+    unsigned mask = 0;
+    if (max_cap > min_cap && count > 0) {
+        memcpy(g_prime_cpus, tmp, count * sizeof(unsigned));
+        g_prime_count = count;
+        g_prime_cap = max_cap;
+        for (unsigned i = 0; i < count; ++i) mask |= (1u << tmp[i]);
+    }
+    rt_log("OGD_PERF: discover prime_count=%u min=%u max=%u mask=0x%x",
+           g_prime_count, min_cap == ~0u ? 0u : min_cap, max_cap, mask);
+}
+
+void ogd_pin_main_core_once(void)
+{
+    static _Atomic int done;
+    if (atomic_load_explicit(&done, memory_order_relaxed)) return;
+    if (atomic_exchange_explicit(&done, 1, memory_order_acq_rel)) return;
+
+    pthread_once(&g_prime_once, ogd_discover_prime_cpus);
+    int32_t tid = (int32_t)gettid();
+    atomic_store_explicit(&g_ogd_main_tid, tid, memory_order_release);
+    ogd_apply_main_affinity();
+}
+
+void ogd_pin_render_core_once(void)
+{
+    static _Atomic int done;
+    if (atomic_load_explicit(&done, memory_order_relaxed)) return;
+    int32_t tid = (int32_t)gettid();
+    if (tid == atomic_load_explicit(&g_ogd_main_tid, memory_order_acquire)) return;
+    if (atomic_exchange_explicit(&done, 1, memory_order_acq_rel)) return;
+
+    pthread_once(&g_prime_once, ogd_discover_prime_cpus);
+    atomic_store_explicit(&g_ogd_rt_tid, tid, memory_order_release);
+
+    if (g_prime_count > 0) {
+        unsigned cpu = g_prime_cpus[g_prime_count > 1 ? 1 : 0];
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(cpu, &set);
+        if (sched_setaffinity(0, sizeof(set), &set) == 0) {
+            rt_log("OGD_PERF: pinned render thread tid=%d to prime core cpu%u (mask=0x%x cap=%u)",
+                   (int)tid, cpu, 1u << cpu, g_prime_cap);
+        } else {
+            rt_log("OGD_PERF: sched_setaffinity render cpu%u failed", cpu);
+        }
+    }
+}
+
+typedef struct APerformanceHintManager APerformanceHintManager;
+typedef struct APerformanceHintSession APerformanceHintSession;
+typedef struct AWorkDuration AWorkDuration;
+
+static void ogd_adpf_report_frame(void)
+{
+    static int inited;
+    static int attached_rt;
+    static APerformanceHintSession *session;
+    static int (*fn_report_elapsed)(APerformanceHintSession *, int64_t);
+    static int (*fn_report_duration)(APerformanceHintSession *, AWorkDuration *);
+    static int (*fn_set_threads)(APerformanceHintSession *, const int32_t *, size_t);
+    static AWorkDuration *duration_obj;
+    static void (*fn_set_start)(AWorkDuration *, int64_t);
+    static void (*fn_set_total)(AWorkDuration *, int64_t);
+    static void (*fn_set_cpu)(AWorkDuration *, int64_t);
+    static int64_t prev_mono, prev_cpu;
+
+    if (!inited) {
+        inited = 1;
+        void *lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+        if (lib) {
+            APerformanceHintManager *(*fn_get_mgr)(void) =
+                (APerformanceHintManager *(*)(void))dlsym(lib, "APerformanceHint_getManager");
+            APerformanceHintSession *(*fn_create)(APerformanceHintManager *, const int32_t *, size_t, int64_t) =
+                (APerformanceHintSession *(*)(APerformanceHintManager *, const int32_t *, size_t, int64_t))
+                    dlsym(lib, "APerformanceHint_createSession");
+            fn_report_elapsed = (int (*)(APerformanceHintSession *, int64_t))
+                dlsym(lib, "APerformanceHint_reportActualWorkDuration");
+            fn_report_duration = (int (*)(APerformanceHintSession *, AWorkDuration *))
+                dlsym(lib, "APerformanceHint_reportActualWorkDuration2");
+            fn_set_threads = (int (*)(APerformanceHintSession *, const int32_t *, size_t))
+                dlsym(lib, "APerformanceHint_setThreads");
+            AWorkDuration *(*fn_create_dur)(void) =
+                (AWorkDuration *(*)(void))dlsym(lib, "AWorkDuration_create");
+            fn_set_start = (void (*)(AWorkDuration *, int64_t))
+                dlsym(lib, "AWorkDuration_setWorkPeriodStartTimestampNanos");
+            fn_set_total = (void (*)(AWorkDuration *, int64_t))
+                dlsym(lib, "AWorkDuration_setActualTotalDurationNanos");
+            fn_set_cpu = (void (*)(AWorkDuration *, int64_t))
+                dlsym(lib, "AWorkDuration_setActualCpuDurationNanos");
+
+            APerformanceHintManager *mgr = fn_get_mgr ? fn_get_mgr() : NULL;
+            if (mgr && fn_create && fn_report_elapsed) {
+                int32_t main_tid = (int32_t)gettid();
+                int32_t rt_tid = atomic_load_explicit(&g_ogd_rt_tid, memory_order_acquire);
+                int32_t tids[2] = { main_tid, rt_tid };
+                size_t ntids = (rt_tid && rt_tid != main_tid) ? 2u : 1u;
+                const int64_t target_ns = INT64_C(8333333);
+                session = fn_create(mgr, tids, ntids, target_ns);
+                attached_rt = (session != NULL && ntids == 2u);
+                if (session && fn_report_duration && fn_create_dur &&
+                    fn_set_start && fn_set_total && fn_set_cpu) {
+                    duration_obj = fn_create_dur();
+                }
+                rt_log("OGD_PERF: ADPF session=%d dur2=%d tids=%zu main=%d rt=%d target_ns=%lld",
+                       session != NULL, duration_obj != NULL, ntids, (int)main_tid, (int)rt_tid, (long long)target_ns);
+                ogd_apply_main_affinity();
+            } else {
+                rt_log("OGD_PERF: ADPF unavailable");
+            }
+        }
+    } else if (session && !attached_rt && fn_set_threads) {
+        int32_t rt_tid = atomic_load_explicit(&g_ogd_rt_tid, memory_order_acquire);
+        int32_t main_tid = atomic_load_explicit(&g_ogd_main_tid, memory_order_acquire);
+        if (rt_tid && main_tid && rt_tid != main_tid) {
+            int32_t tids[2] = { main_tid, rt_tid };
+            if (fn_set_threads(session, tids, 2u) == 0) {
+                attached_rt = 1;
+                rt_log("OGD_PERF: ADPF added render thread main=%d rt=%d", (int)main_tid, (int)rt_tid);
+                ogd_apply_main_affinity();
+            }
+        }
+    }
+
+    struct timespec ts_mono, ts_cpu;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts_mono) != 0 ||
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts_cpu) != 0) {
+        return;
+    }
+    int64_t now_mono = (int64_t)ts_mono.tv_sec * INT64_C(1000000000) + ts_mono.tv_nsec;
+    int64_t now_cpu = (int64_t)ts_cpu.tv_sec * INT64_C(1000000000) + ts_cpu.tv_nsec;
+
+    if (session && prev_mono > 0 && now_mono > prev_mono) {
+        int64_t total_ns = now_mono - prev_mono;
+        int64_t cpu_ns = now_cpu - prev_cpu;
+        if (cpu_ns <= 0) cpu_ns = 1;
+        if (duration_obj) {
+            fn_set_start(duration_obj, prev_mono);
+            fn_set_total(duration_obj, total_ns);
+            fn_set_cpu(duration_obj, cpu_ns);
+            fn_report_duration(session, duration_obj);
+        } else if (fn_report_elapsed) {
+            fn_report_elapsed(session, total_ns);
+        }
+    }
+    prev_mono = now_mono;
+    prev_cpu = now_cpu;
+}
+
+void ogd_main_frame_tick(void)
+{
+    ogd_pin_main_core_once();
+    ogd_adpf_report_frame();
+}
+
+void oa_perf_frame(uint64_t draws, unsigned width, unsigned height)
+{
+    (void)draws; (void)width; (void)height;
+    ogd_pin_render_core_once();
+}
+
+static atomic_int g_scaling_dirty = 0;
+
+__attribute__((visibility("hidden"))) void ogd_scaling_mark_dirty(void)
+{
+    atomic_store_explicit(&g_scaling_dirty, 1, memory_order_release);
+}
+
+static void ogd_scaling_poll_all(int *out_up, int *out_scale, int *out_dyn,
+                                 int *out_oled, int *out_fps_cap, int *out_cam_smooth,
+                                 int *out_mailbox, int *out_force_sw_bc, int *out_sw_bc_half,
+                                 int *out_ui_font)
+{
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static int c_up, c_scale, c_dyn, c_oled = 1, c_fps_cap = 60, c_cam_smooth = 1, c_mailbox = 0, c_sw_bc = 0, c_sw_bc_half = 0, c_ui_font = 0, c_init;
+    static int64_t last_ns;
+
+    struct timespec ts;
+    int64_t now = 0;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        now = (int64_t)ts.tv_sec * INT64_C(1000000000) + ts.tv_nsec;
+    }
+
+    int dirty = atomic_exchange_explicit(&g_scaling_dirty, 0, memory_order_acq_rel);
+    pthread_mutex_lock(&mu);
+    if (!c_init || dirty || (now && now - last_ns >= INT64_C(2000000000))) {
+        last_ns = now;
+        int prev_up = c_up, prev_scale = c_scale, prev_dyn = c_dyn;
+        int prev_oled = c_oled, prev_fps = c_fps_cap, prev_cs = c_cam_smooth, prev_mb = c_mailbox, prev_bc = c_sw_bc, prev_bh = c_sw_bc_half, prev_uf = c_ui_font;
+        int up = 0, scale = 0, dyn = 0, oled = 1, fps_cap = 60, cam_smooth = 1, mailbox = 0, sw_bc = 0, sw_bc_half = 0, ui_font = 0;
+        const char *root = getenv("OGD_GAME_ROOT");
+        char path[1024];
+        if (root && *root) snprintf(path, sizeof(path), "%s/scaling.ini", root);
+        else snprintf(path, sizeof(path), "scaling.ini");
+        FILE *f = fopen(path, "r");
+        if (f) {
+            char line[256];
+            while (fgets(line, sizeof(line), f)) {
+                char *p = line;
+                while (*p == ' ' || *p == '\t') p++;
+                if (*p == '#' || *p == ';' || *p == '\n' || *p == '\r' || !*p) continue;
+                char *eq = strchr(p, '=');
+                if (!eq) continue;
+                *eq = '\0';
+                char *k = p;
+                char *kend = eq;
+                while (kend > k && (kend[-1] == ' ' || kend[-1] == '\t')) *--kend = '\0';
+                char *v = eq + 1;
+                while (*v == ' ' || *v == '\t') v++;
+                char *vend = v + strlen(v);
+                while (vend > v && (vend[-1] == ' ' || vend[-1] == '\t' || vend[-1] == '\n' || vend[-1] == '\r'))
+                    *--vend = '\0';
+                if (!strcasecmp(k, "upscaler")) {
+                    if (!strcasecmp(v, "sgsr")) up = 1;
+                    else if (!strcasecmp(v, "fsr1")) up = 2;
+                    else if (!strcasecmp(v, "sgsr2")) up = 3;
+                    else if (!strcasecmp(v, "npu")) up = 4;
+                    else if (!strcasecmp(v, "none")) up = 0;
+                    else up = atoi(v);
+                } else if (!strcasecmp(k, "3d_scale")) {
+                    scale = atoi(v);
+                } else if (!strcasecmp(k, "dynamic_res")) {
+                    dyn = atoi(v) ? 1 : 0;
+                } else if (!strcasecmp(k, "oled_mode")) {
+                    if (!strcasecmp(v, "off") || !strcasecmp(v, "none")) oled = 0;
+                    else if (!strcasecmp(v, "rich") || !strcasecmp(v, "oled")) oled = 1;
+                    else if (!strcasecmp(v, "aces") || !strcasecmp(v, "filmic")) oled = 2;
+                    else oled = atoi(v);
+                } else if (!strcasecmp(k, "fps_cap")) {
+                    fps_cap = atoi(v);
+                } else if (!strcasecmp(k, "camera_smooth")) {
+                    if (!strcasecmp(v, "off") || !strcasecmp(v, "none")) cam_smooth = 0;
+                    else if (!strcasecmp(v, "on")) cam_smooth = 1;
+                    else if (!strcasecmp(v, "cinematic")) cam_smooth = 2;
+                    else cam_smooth = atoi(v);
+                } else if (!strcasecmp(k, "present_mode")) {
+                    if (!strcasecmp(v, "fifo")) mailbox = 0;
+                    else if (!strcasecmp(v, "mailbox")) mailbox = 1;
+                    else mailbox = atoi(v) ? 1 : 0;
+                } else if (!strcasecmp(k, "force_sw_bc")) {
+                    sw_bc = atoi(v) ? 1 : 0;
+                } else if (!strcasecmp(k, "sw_bc_half_res")) {
+                    sw_bc_half = atoi(v) ? 1 : 0;
+                } else if (!strcasecmp(k, "ui_font")) {
+                    ui_font = atoi(v);
+                } else if (!strcasecmp(k, "dialogue_boost")) {
+                    ogd_audio_set_dialogue_boost(strtof(v, NULL));
+                } else if (!strcasecmp(k, "duck_floor")) {
+                    ogd_audio_set_duck_floor(strtof(v, NULL));
+                } else if (!strcasecmp(k, "audio_rolloff")) {
+                    ogd_audio_set_rolloff_scale(strtof(v, NULL));
+                }
+            }
+            fclose(f);
+        }
+        if (up < 0 || up > 4) up = 0;
+        if (scale < 0) scale = 0;
+        if (scale > 3) scale = 3;
+        if (oled < 0) oled = 0;
+        if (oled > 2) oled = 2;
+        if (fps_cap < 0) fps_cap = 0;
+        if (fps_cap > 240) fps_cap = 240;
+        if (cam_smooth < 0) cam_smooth = 0;
+        if (cam_smooth > 2) cam_smooth = 2;
+        mailbox = mailbox ? 1 : 0;
+        sw_bc = sw_bc ? 1 : 0;
+        sw_bc_half = sw_bc_half ? 1 : 0;
+        if (ui_font < 0 || ui_font > 4) ui_font = 0;
+        c_up = up; c_scale = scale; c_dyn = dyn; c_oled = oled; c_fps_cap = fps_cap; c_cam_smooth = cam_smooth; c_mailbox = mailbox; c_sw_bc = sw_bc; c_sw_bc_half = sw_bc_half; c_ui_font = ui_font;
+        if (!c_init || up != prev_up || scale != prev_scale || dyn != prev_dyn ||
+            oled != prev_oled || fps_cap != prev_fps || cam_smooth != prev_cs ||
+            mailbox != prev_mb || sw_bc != prev_bc || sw_bc_half != prev_bh || ui_font != prev_uf) {
+            c_init = 1;
+            rt_log("OGD_SCALING: upscaler=%d 3d_scale=%d dynamic_res=%d oled_mode=%d fps_cap=%d camera_smooth=%d mailbox=%d sw_bc=%d sw_bc_half=%d ui_font=%d",
+                   up, scale, dyn, oled, fps_cap, cam_smooth, mailbox, sw_bc, sw_bc_half, ui_font);
+        }
+    }
+    if (out_up) *out_up = c_up;
+    if (out_scale) *out_scale = c_scale;
+    if (out_dyn) *out_dyn = c_dyn;
+    if (out_oled) *out_oled = c_oled;
+    if (out_fps_cap) *out_fps_cap = c_fps_cap;
+    if (out_cam_smooth) *out_cam_smooth = c_cam_smooth;
+    if (out_mailbox) *out_mailbox = c_mailbox;
+    if (out_force_sw_bc) *out_force_sw_bc = c_sw_bc;
+    if (out_sw_bc_half) *out_sw_bc_half = c_sw_bc_half;
+    if (out_ui_font) *out_ui_font = c_ui_font;
+    pthread_mutex_unlock(&mu);
+}
+
+static void ogd_scaling_poll(int *out_up, int *out_scale, int *out_dyn)
+{
+    ogd_scaling_poll_all(out_up, out_scale, out_dyn, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+}
+
+__attribute__((visibility("hidden"))) int ogd_oled_mode(void)
+{
+    int oled = 1;
+    ogd_scaling_poll_all(NULL, NULL, NULL, &oled, NULL, NULL, NULL, NULL, NULL, NULL);
+    return oled;
+}
+
+__attribute__((visibility("hidden"))) int ogd_fps_cap(void)
+{
+    int fps_cap = 60;
+    ogd_scaling_poll_all(NULL, NULL, NULL, NULL, &fps_cap, NULL, NULL, NULL, NULL, NULL);
+    return fps_cap;
+}
+
+__attribute__((visibility("hidden"))) int ogd_camera_smooth(void)
+{
+    int cs = 1;
+    ogd_scaling_poll_all(NULL, NULL, NULL, NULL, NULL, &cs, NULL, NULL, NULL, NULL);
+    return cs;
+}
+
+__attribute__((visibility("hidden"))) int ogd_present_mailbox(void)
+{
+    int mb = 0;
+    ogd_scaling_poll_all(NULL, NULL, NULL, NULL, NULL, NULL, &mb, NULL, NULL, NULL);
+    return mb;
+}
+
+__attribute__((visibility("hidden"))) int ogd_force_sw_bc(void)
+{
+    int sb = 0;
+    ogd_scaling_poll_all(NULL, NULL, NULL, NULL, NULL, NULL, NULL, &sb, NULL, NULL);
+    return sb;
+}
+
+__attribute__((visibility("hidden"))) int ogd_sw_bc_half_res(void)
+{
+    int bh = 0;
+    ogd_scaling_poll_all(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &bh, NULL);
+    return bh;
+}
+
+__attribute__((visibility("hidden"))) int ogd_ui_font(void)
+{
+    int uf = 0;
+    ogd_scaling_poll_all(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &uf);
+    return uf;
+}
+
+static void mkdir_p(const char *path)
+{
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    for (char *p = tmp + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0775);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0775);
+}
+
+static const char *const kOgdBundledFonts[5] = {
+    NULL,
+    "alegreya_sans.ttf",
+    "atkinson_hyperlegible.ttf",
+    "inter.ttf",
+    "lexend.ttf",
+};
+
+static void ogd_extract_bundled_fonts(AAssetManager *mgr)
+{
+    if (!mgr) return;
+    const char *root = getenv("OGD_GAME_ROOT");
+    char dir[1024];
+    if (root && *root) snprintf(dir, sizeof(dir), "%s/ogd_fonts", root);
+    else snprintf(dir, sizeof(dir), "ogd_fonts");
+    mkdir_p(dir);
+
+    for (int i = 1; i <= 4; ++i) {
+        char apath[128], dst[1088];
+        snprintf(apath, sizeof(apath), "fonts/%s", kOgdBundledFonts[i]);
+        snprintf(dst, sizeof(dst), "%s/%s", dir, kOgdBundledFonts[i]);
+        AAsset *asset = AAssetManager_open(mgr, apath, AASSET_MODE_BUFFER);
+        if (!asset) continue;
+        off_t len = AAsset_getLength(asset);
+        struct stat st;
+        if (len > 0 && (stat(dst, &st) != 0 || st.st_size != len)) {
+            const void *buf = AAsset_getBuffer(asset);
+            if (buf) {
+                FILE *f = fopen(dst, "wb");
+                if (f) {
+                    fwrite(buf, 1, (size_t)len, f);
+                    fclose(f);
+                }
+            }
+        }
+        AAsset_close(asset);
+    }
+}
+
+__attribute__((visibility("hidden"))) void ogd_apply_ui_font(int font_id)
+{
+    static const char *const kGdFonts[] = {
+        "jura.fnt",
+        "jurashadow.fnt",
+        "juranooutline.fnt",
+        "briosopro.fnt",
+        "linlibertine_r_nooutline.fnt",
+        "linbiolinum_sansserif.fnt",
+        "questtext.fnt",
+        "nevis.fnt",
+        "nevisnooutline.fnt",
+        "nevisnooutlinespaced.fnt",
+        "nevisshadow.fnt",
+        "savapromedium.fnt",
+        "titlescreen.fnt",
+        "combattext.fnt",
+        "criticalhit.fnt",
+        "cinematic.fnt",
+        "credits.fnt",
+    };
+
+    const char *root = getenv("OGD_GAME_ROOT");
+    char fnt_dir[1024];
+    if (root && *root) snprintf(fnt_dir, sizeof(fnt_dir), "%s/Users/GrimDawn/Documents/My Games/Grim Dawn/Settings/fonts", root);
+    else snprintf(fnt_dir, sizeof(fnt_dir), "Users/GrimDawn/Documents/My Games/Grim Dawn/Settings/fonts");
+
+    if (font_id <= 0 || font_id > 4) {
+        for (size_t i = 0; i < sizeof(kGdFonts) / sizeof(*kGdFonts); ++i) {
+            char p[1200];
+            snprintf(p, sizeof(p), "%s/%s", fnt_dir, kGdFonts[i]);
+            unlink(p);
+        }
+        rt_log("OGD_FONT: restored original Fonts.arc UI fonts");
+        return;
+    }
+
+    char ttf_path[1088];
+    if (root && *root) snprintf(ttf_path, sizeof(ttf_path), "%s/ogd_fonts/%s", root, kOgdBundledFonts[font_id]);
+    else snprintf(ttf_path, sizeof(ttf_path), "ogd_fonts/%s", kOgdBundledFonts[font_id]);
+
+    FILE *tf = fopen(ttf_path, "rb");
+    if (!tf) {
+        rt_log("OGD_FONT: missing TTF %s", ttf_path);
+        return;
+    }
+    fseek(tf, 0, SEEK_END);
+    long sz = ftell(tf);
+    fseek(tf, 0, SEEK_SET);
+    if (sz <= 0 || sz > (16L << 20)) {
+        fclose(tf);
+        return;
+    }
+    uint8_t *ttf = (uint8_t *)malloc((size_t)sz);
+    if (!ttf) { fclose(tf); return; }
+    size_t nr = fread(ttf, 1, (size_t)sz, tf);
+    fclose(tf);
+    if ((long)nr != sz) { free(ttf); return; }
+
+    mkdir_p(fnt_dir);
+    for (size_t i = 0; i < sizeof(kGdFonts) / sizeof(*kGdFonts); ++i) {
+        char dst[1200];
+        snprintf(dst, sizeof(dst), "%s/%s", fnt_dir, kGdFonts[i]);
+        uint32_t outline = strstr(kGdFonts[i], "nooutline") ? 0u : 1u;
+        uint32_t shadow  = strstr(kGdFonts[i], "shadow")    ? 1u : 0u;
+        uint32_t hdr[7] = { 0x44544E46u /* FNTD */, 1u, outline, shadow, 0u, 0u, 0u };
+        FILE *out = fopen(dst, "wb");
+        if (out) {
+            fwrite(hdr, 1, sizeof(hdr), out);
+            fwrite(ttf, 1, (size_t)sz, out);
+            fclose(out);
+        }
+    }
+    free(ttf);
+    rt_log("OGD_FONT: applied \"%s\" (%ld bytes) across %zu UI .fnt files",
+           kOgdBundledFonts[font_id], sz, sizeof(kGdFonts) / sizeof(*kGdFonts));
+}
+
+static int read_total_ram_mb(void)
+{
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return 0;
+    char line[128];
+    int mb = 0;
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long kb = 0;
+        if (sscanf(line, "MemTotal: %lu kB", &kb) == 1) {
+            mb = (int)(kb / 1024ul);
+            break;
+        }
+    }
+    fclose(f);
+    return mb;
+}
+
+__attribute__((visibility("hidden"))) void ogd_scaling_init_defaults_for_gpu(const char *gpu_name, int is_mali, int has_bc)
+{
+    const char *root = getenv("OGD_GAME_ROOT");
+    char path[1024], tmp[1050];
+    if (root && *root) snprintf(path, sizeof(path), "%s/scaling.ini", root);
+    else snprintf(path, sizeof(path), "scaling.ini");
+
+    struct stat st;
+    if (stat(path, &st) == 0) return;
+
+    int adreno_model = 0;
+    if (gpu_name) {
+        const char *p = strstr(gpu_name, "Adreno");
+        if (p) {
+            while (*p && !isdigit((unsigned char)*p)) p++;
+            if (isdigit((unsigned char)*p)) adreno_model = atoi(p);
+        }
+    }
+    int total_ram_mb = read_total_ram_mb();
+    int is_high = (!is_mali && has_bc && adreno_model >= 730);
+    int sw_bc_half = (!has_bc && total_ram_mb > 0 && total_ram_mb <= 6500) ? 1 : 0;
+
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) f = fopen(path, "w");
+    if (f) {
+        if (is_high) {
+            fprintf(f, "# OpenGrimDawn Android configuration (auto: high)\n");
+            fprintf(f, "upscaler = none\n");
+            fprintf(f, "3d_scale = 0\n");
+            fprintf(f, "dynamic_res = 0\n");
+            fprintf(f, "oled_mode = 1\n");
+            fprintf(f, "fps_cap = 0\n");
+        } else {
+            fprintf(f, "# OpenGrimDawn Android configuration (auto: balanced)\n");
+            fprintf(f, "upscaler = sgsr\n");
+            fprintf(f, "3d_scale = 1\n");
+            fprintf(f, "dynamic_res = 1\n");
+            fprintf(f, "oled_mode = 0\n");
+            fprintf(f, "fps_cap = 60\n");
+        }
+        fprintf(f, "camera_smooth = 1\n");
+        fprintf(f, "present_mode = fifo\n");
+        fprintf(f, "force_sw_bc = 0\n");
+        fprintf(f, "sw_bc_half_res = %d\n", sw_bc_half);
+        fclose(f);
+        rename(tmp, path);
+    }
+    rt_log("OGD_AUTOPRESET: gpu=%s mali=%d bc=%d ram=%dMB tier=%s sw_bc_half=%d",
+           gpu_name ? gpu_name : "unknown", is_mali, has_bc, total_ram_mb,
+           is_high ? "high" : "medium", sw_bc_half);
+    ogd_scaling_mark_dirty();
+}
+
+__attribute__((visibility("hidden"))) int veil_title_is_visible(void) { return 0; }
+__attribute__((visibility("hidden"))) int veil_options_is_visible(void) { return 0; }
+__attribute__((visibility("hidden"))) void veil_title_presented(int full_screen) { (void)full_screen; }
+__attribute__((visibility("hidden"))) int veil_dynamic_resolution_enabled(void)
+{
+    int u, s, d;
+    ogd_scaling_poll(&u, &s, &d);
+    return d;
+}
+__attribute__((visibility("hidden"))) int veil_resolution_heat_response_enabled(void) { return 0; }
+__attribute__((visibility("hidden"))) int veil_upscaler_mode(const char *root)
+{
+    (void)root;
+    int u, s, d;
+    ogd_scaling_poll(&u, &s, &d);
+    return u;
+}
+__attribute__((visibility("hidden"))) int veil_3d_scale_level(const char *root)
+{
+    (void)root;
+    int u, s, d;
+    ogd_scaling_poll(&u, &s, &d);
+    return s;
+}
+
+struct AAsset;
+struct AAsset *oa_pause_asset(void) { return NULL; }
+void oa_pause_renderer_ready(unsigned ready) { (void)ready; }
+void oa_pause_frame(unsigned draws) { (void)draws; }
+unsigned oa_pause_visible(void) { return 0; }
+unsigned oa_pause_focus(void) { return 0; }
+void oa_pause_row_rect(unsigned row, int width, int height, float out[4])
+{
+    (void)row; (void)width; (void)height;
+    if (out) memset(out, 0, 16);
+}
+
+int veil_native_scaling_percent(const char *root) { (void)root; return 100; }
+int veil_native_scaling_read(const char *section, const char *key, char *value)
+{
+    (void)section; (void)key; (void)value;
+    return 0;
+}
+int veil_native_scaling_write(const char *section, const char *key, const char *value)
+{
+    (void)section; (void)key; (void)value;
+    return 0;
+}
+void veil_display_resolutions(const int *sizes, int count, int width, int height)
+{
+    (void)sizes; (void)count; (void)width; (void)height;
+}
+
+typedef struct { int x, y, w, h; } VeilWaterfallRect;
+void veil_waterfall_assets(void *assets) { (void)assets; }
+const uint8_t *veil_waterfall_load(size_t size) { (void)size; return NULL; }
+int veil_waterfall_command(const char *a, const char *b, const char *c)
+{
+    (void)a; (void)b; (void)c;
+    return 0;
+}
+unsigned veil_waterfall_frame(VeilWaterfallRect *r)
+{
+    if (r) memset(r, 0, sizeof(*r));
+    return 0;
+}
+
+/* ---- Guest loader thread ---- */
+static RtModule *load_rebased_mod(const char *root, const char *file, const char *modname,
+                                  const X86FnEntry *fns, uint32_t nfns)
+{
+    char path[1024];
+    if (root && *root) {
+        snprintf(path, sizeof(path), "%s/rebased/%s", root, file);
+        RtModule *m = rt_load_module(path, modname, fns, nfns);
+        if (m) return m;
+    }
+    snprintf(path, sizeof(path), "rebased/%s", file);
+    RtModule *m = rt_load_module(path, modname, fns, nfns);
+    if (m) return m;
+    snprintf(path, sizeof(path), "build/rebased/%s", file);
+    return rt_load_module(path, modname, fns, nfns);
+}
+
+static void *ogd_guest_thread(void *arg)
+{
+    (void)arg;
+    const char *root = getenv("OGD_GAME_ROOT");
+    if (root && *root) chdir(root);
+
+    rt_mem_init();
+    host_install_fault_handler();
+    rt_kernel32_register();
+    rt_sync_register();
+    rt_dinput_register();
+    ogd_ucrt_register();
+    ogd_win32_register();
+    ogd_dsound_register();
+    ogd_lua51_register();
+    {
+        char vklog[1024];
+        if (root && *root) snprintf(vklog, sizeof(vklog), "%s/ogd_vulkan.log", root);
+        else snprintf(vklog, sizeof(vklog), "/data/local/tmp/ogd_vulkan.log");
+        oa_vk_android_initialize_log(vklog);
+    }
+    oa_graphics_register();
+    ogd_d3dcompile_register();
+
+    RtThread *main_th = rt_thread_create_main(1u << 20);
+    X86Ctx *ctx = &main_th->ctx;
+
+    RtModule *mods[6];
+    mods[0] = load_rebased_mod(root, "Direct3D11.dll", "Direct3D11.dll", x86_fns_direct3d11, x86_fns_direct3d11_count);
+    mods[1] = load_rebased_mod(root, "DirectInput.dll","DirectInput.dll",x86_fns_directinput,x86_fns_directinput_count);
+    mods[2] = load_rebased_mod(root, "DS8Sound.dll",   "DS8Sound.dll",   x86_fns_ds8sound,   x86_fns_ds8sound_count);
+    mods[3] = load_rebased_mod(root, "Engine.dll",     "Engine.dll",     x86_fns_engine,     x86_fns_engine_count);
+    mods[4] = load_rebased_mod(root, "Game.dll",       "Game.dll",       x86_fns_game,       x86_fns_game_count);
+    mods[5] = load_rebased_mod(root, "Grim Dawn.exe",  "Grim Dawn.exe",  x86_fns_grimdawn,   x86_fns_grimdawn_count);
+
+    for (int i = 0; i < 6; i++) {
+        if (!mods[i]) {
+            __android_log_print(ANDROID_LOG_ERROR, "OpenGrimDawn", "Failed to load PE module %d", i);
+            return NULL;
+        }
+        ogd_register_pe_tls(mods[i]->base);
+    }
+    oa_initialize_new_thread_tls(main_th);
+
+    for (int i = 0; i < 6; i++) rt_resolve_imports(mods[i]);
+
+    RtModule *exe = mods[5];
+    rt_module_init_tree(exe, ctx);
+    uint32_t rc = rt_call(ctx, exe->entry, 0, NULL);
+    rt_log("Grim Dawn.exe exited with %u (%#x)", rc, rc);
+    return NULL;
+}
+
+static void update_window_size(ANativeWindow *win)
+{
+    if (!win) return;
+    int32_t w = ANativeWindow_getWidth(win);
+    int32_t h = ANativeWindow_getHeight(win);
+    if (w > 0 && h > 0) {
+        atomic_store(&g_buf_width, w);
+        atomic_store(&g_buf_height, h);
+    }
+}
+
+static void ogd_on_app_cmd(struct android_app *app, int32_t cmd)
+{
+    switch (cmd) {
+    case APP_CMD_INIT_WINDOW:
+        if (app->window) {
+            update_window_size(app->window);
+            oa_window_publish(app->window);
+            rt_android_set_window(app->window);
+            if (!g_guest_started) {
+                g_guest_started = 1;
+                pthread_attr_t attr;
+                pthread_attr_init(&attr);
+                pthread_attr_setstacksize(&attr, 8u << 20);
+                pthread_create(&g_guest_thread, &attr, ogd_guest_thread, NULL);
+                pthread_attr_destroy(&attr);
+            }
+        }
+        break;
+    case APP_CMD_WINDOW_RESIZED:
+        if (app->window) {
+            update_window_size(app->window);
+            oa_window_publish(app->window);
+            rt_android_set_window(app->window);
+        }
+        break;
+    case APP_CMD_TERM_WINDOW:
+        oa_window_publish(NULL);
+        rt_android_set_window(NULL);
+        ogd_dsound_set_muted(1);
+        break;
+    case APP_CMD_GAINED_FOCUS:
+        rt_android_set_foreground(1);
+        ogd_dsound_set_muted(0);
+        break;
+    case APP_CMD_LOST_FOCUS:
+        rt_android_set_foreground(0);
+        ogd_dsound_set_muted(1);
+        break;
+    case APP_CMD_PAUSE:
+        rt_android_set_foreground(0);
+        ogd_dsound_set_muted(1);
+        break;
+    case APP_CMD_RESUME:
+        rt_android_set_foreground(1);
+        ogd_dsound_set_muted(0);
+        break;
+    default:
+        break;
+    }
+}
+
+static uint16_t g_pad_buttons, g_pad_hat, g_pad_stick_dpad;
+static uint16_t g_lstick_held_dir;
+static uint64_t g_lstick_next_ms, g_lstick_pulse_end_ms;
+static uint64_t g_touch_park_ms;
+static uint8_t g_pad_lt, g_pad_rt;
+static int16_t g_pad_lx, g_pad_ly, g_pad_rx, g_pad_ry;
+
+extern _Atomic uint64_t g_ogd_skills_visible_ms;
+
+__attribute__((visibility("hidden"))) int ogd_get_buf_width(void)
+{
+    return atomic_load_explicit(&g_buf_width, memory_order_relaxed);
+}
+
+__attribute__((visibility("hidden"))) int ogd_get_buf_height(void)
+{
+    return atomic_load_explicit(&g_buf_height, memory_order_relaxed);
+}
+
+static uint64_t ogd_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)(ts.tv_nsec / 1000000ull);
+}
+
+static int ogd_skills_ui_visible(void)
+{
+    static int prev_vis = -1;
+    uint64_t last = atomic_load_explicit(&g_ogd_skills_visible_ms, memory_order_acquire);
+    int vis = 0;
+    if (last) {
+        uint64_t now = ogd_now_ms();
+        vis = (now >= last) && ((now - last) < 120ull);
+    }
+    if (vis != prev_vis) {
+        prev_vis = vis;
+        rt_log("OGD_SKILLS_UI: %d", vis);
+    }
+    return vis;
+}
+
+static void ogd_push_pad(void)
+{
+    rt_android_pad(0, 1, (uint16_t)(g_pad_buttons | g_pad_hat | g_pad_stick_dpad),
+                   g_pad_lt, g_pad_rt, g_pad_lx, g_pad_ly, g_pad_rx, g_pad_ry);
+}
+
+static uint16_t android_btn_to_xinput(int32_t code)
+{
+    switch (code) {
+    case AKEYCODE_DPAD_UP:        return 0x0001u;
+    case AKEYCODE_DPAD_DOWN:      return 0x0002u;
+    case AKEYCODE_DPAD_LEFT:      return 0x0004u;
+    case AKEYCODE_DPAD_RIGHT:     return 0x0008u;
+    case AKEYCODE_BUTTON_START:   return 0x0010u;
+    case AKEYCODE_BUTTON_SELECT:  return 0x0020u;
+    case AKEYCODE_BUTTON_THUMBL:  return 0x0040u;
+    case AKEYCODE_BUTTON_THUMBR:  return 0x0080u;
+    case AKEYCODE_BUTTON_L1:      return 0x0100u;
+    case AKEYCODE_BUTTON_R1:      return 0x0200u;
+    case AKEYCODE_BUTTON_A:       return 0x1000u;
+    case AKEYCODE_BUTTON_B:       return 0x2000u;
+    case AKEYCODE_BUTTON_X:       return 0x4000u;
+    case AKEYCODE_BUTTON_Y:       return 0x8000u;
+    default:                      return 0u;
+    }
+}
+
+static uint32_t android_key_to_vk(int32_t key, uint32_t *scan, int *ext)
+{
+    static const uint8_t k_az_scan[26] = {
+        0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17,
+        0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13,
+        0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C
+    };
+    static const uint8_t k_09_scan[10] = {
+        0x0B, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A
+    };
+    *scan = 0;
+    *ext = 0;
+    if (key >= AKEYCODE_A && key <= AKEYCODE_Z) {
+        *scan = k_az_scan[key - AKEYCODE_A];
+        return (uint32_t)('A' + (key - AKEYCODE_A));
+    }
+    if (key >= AKEYCODE_0 && key <= AKEYCODE_9) {
+        *scan = k_09_scan[key - AKEYCODE_0];
+        return (uint32_t)('0' + (key - AKEYCODE_0));
+    }
+    switch (key) {
+    case AKEYCODE_SPACE:      *scan = 0x39; return 0x20u;
+    case AKEYCODE_ENTER:      *scan = 0x1C; return 0x0Du;
+    case AKEYCODE_TAB:        *scan = 0x0F; return 0x09u;
+    case AKEYCODE_DEL:        *scan = 0x0E; return 0x08u;
+    case AKEYCODE_ESCAPE:
+    case AKEYCODE_BACK:       *scan = 0x01; return 0x1Bu;
+    case AKEYCODE_PERIOD:     *scan = 0x34; return 0xBEu;
+    case AKEYCODE_APOSTROPHE: *scan = 0x28; return 0xDEu;
+    case AKEYCODE_SHIFT_LEFT:  *scan = 0x2A; return 0x10u;
+    case AKEYCODE_SHIFT_RIGHT: *scan = 0x36; return 0x10u;
+    case AKEYCODE_MINUS:       *scan = 0x0C; return 0xBDu;
+    case AKEYCODE_CTRL_LEFT:   *scan = 0x1D; return 0x11u;
+    case AKEYCODE_ALT_LEFT:    *scan = 0x38; return 0x12u;
+    case AKEYCODE_DPAD_UP:     *scan = 0x48; *ext = 1; return 0x26u;
+    case AKEYCODE_DPAD_DOWN:   *scan = 0x50; *ext = 1; return 0x28u;
+    case AKEYCODE_DPAD_LEFT:   *scan = 0x4B; *ext = 1; return 0x25u;
+    case AKEYCODE_DPAD_RIGHT:  *scan = 0x4D; *ext = 1; return 0x27u;
+    default:                   return 0u;
+    }
+}
+
+static uint32_t android_key_to_char(int32_t key, int32_t meta)
+{
+    int shift = (meta & (AMETA_SHIFT_ON | AMETA_CAPS_LOCK_ON)) != 0;
+    if (key >= AKEYCODE_A && key <= AKEYCODE_Z)
+        return (uint32_t)((shift ? 'A' : 'a') + (key - AKEYCODE_A));
+    if (key >= AKEYCODE_0 && key <= AKEYCODE_9)
+        return (uint32_t)('0' + (key - AKEYCODE_0));
+    switch (key) {
+    case AKEYCODE_SPACE:      return ' ';
+    case AKEYCODE_MINUS:      return shift ? '_' : '-';
+    case AKEYCODE_PERIOD:     return '.';
+    case AKEYCODE_APOSTROPHE: return '\'';
+    case AKEYCODE_DEL:        return 0x08u;
+    case AKEYCODE_ENTER:      return 0x0Du;
+    default:                  return 0u;
+    }
+}
+
+static void shape_stick_radial(float x, float y, float deadzone, float *ox, float *oy)
+{
+    float mag = sqrtf(x * x + y * y);
+    if (mag <= deadzone || mag < 1e-6f) {
+        *ox = 0.0f;
+        *oy = 0.0f;
+        return;
+    }
+    float s = (mag - deadzone) / (1.0f - deadzone);
+    if (s > 1.0f) s = 1.0f;
+    float shaped = powf(s, 1.15f);
+    float inv = shaped / mag;
+    *ox = x * inv;
+    *oy = y * inv;
+}
+
+static int16_t axis_to_i16(float v, int invert)
+{
+    if (invert) v = -v;
+    if (v > 1.0f) v = 1.0f;
+    if (v < -1.0f) v = -1.0f;
+    return (int16_t)(v * 32767.0f);
+}
+
+static uint8_t trigger_to_u8(float v)
+{
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+    return (uint8_t)(v * 255.0f);
+}
+
+static float vmouse_shape_axis(float v)
+{
+    float av = v < 0.0f ? -v : v;
+    if (av <= 0.20f) return 0.0f;
+    float s = (av - 0.20f) / 0.80f;
+    if (s > 1.0f) s = 1.0f;
+    float curved = s * s;
+    return v < 0.0f ? -curved : curved;
+}
+
+static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
+{
+    (void)app;
+    int32_t type = AInputEvent_getType(event);
+    int32_t src = AInputEvent_getSource(event);
+
+    if (type == AINPUT_EVENT_TYPE_MOTION) {
+        if ((src & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK ||
+            (src & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD) {
+            float lx = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_X, 0);
+            float ly = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_Y, 0);
+            float rx = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_Z, 0);
+            if (rx == 0.0f) rx = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_RX, 0);
+            float ry = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_RZ, 0);
+            if (ry == 0.0f) ry = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_RY, 0);
+            float hx = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HAT_X, 0);
+            float hy = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HAT_Y, 0);
+
+            if (atomic_load_explicit(&g_vmouse_on, memory_order_acquire)) {
+                float sx = (lx * lx + ly * ly) >= (rx * rx + ry * ry) ? lx : rx;
+                float sy = (lx * lx + ly * ly) >= (rx * rx + ry * ry) ? ly : ry;
+                g_vmouse_vx = vmouse_shape_axis(sx);
+                g_vmouse_vy = vmouse_shape_axis(sy);
+                return 1;
+            }
+
+            if (ogd_imgui_is_open()) {
+                ogd_imgui_on_axis(lx, ly, hx, hy);
+                return 1;
+            }
+
+            float slx = 0.0f, sly = 0.0f;
+            shape_stick_radial(lx, ly, 0.10f, &slx, &sly);
+            g_pad_lx = axis_to_i16(slx, 0);
+            g_pad_ly = axis_to_i16(sly, 1);
+
+            if (ogd_skills_ui_visible()) {
+                float alx = fabsf(lx), aly = fabsf(ly);
+                uint16_t dir = g_lstick_held_dir;
+                if (alx > 0.55f || aly > 0.55f) {
+                    if (alx >= aly) dir = (lx < 0.0f) ? 0x0004u : 0x0008u;
+                    else dir = (ly < 0.0f) ? 0x0001u : 0x0002u;
+                } else if (alx < 0.35f && aly < 0.35f) {
+                    dir = 0u;
+                }
+                if (dir != g_lstick_held_dir) {
+                    g_lstick_held_dir = dir;
+                    if (dir) {
+                        uint64_t now = ogd_now_ms();
+                        g_pad_stick_dpad = dir;
+                        g_lstick_pulse_end_ms = now + 45ull;
+                        g_lstick_next_ms = now + 240ull;
+                    } else {
+                        g_pad_stick_dpad = 0u;
+                        g_lstick_pulse_end_ms = 0ull;
+                        g_lstick_next_ms = 0ull;
+                    }
+                }
+            } else {
+                g_lstick_held_dir = 0u;
+                g_pad_stick_dpad = 0u;
+            }
+            g_pad_rx = axis_to_i16(rx, 0);
+            g_pad_ry = axis_to_i16(ry, 1);
+            float lt = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_LTRIGGER, 0);
+            float brk = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_BRAKE, 0);
+            if (brk > lt) lt = brk;
+            float rt = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_RTRIGGER, 0);
+            float gas = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_GAS, 0);
+            if (gas > rt) rt = gas;
+            g_pad_lt = trigger_to_u8(lt);
+            g_pad_rt = trigger_to_u8(rt);
+            g_pad_hat = 0;
+            if (hy < -0.5f) g_pad_hat |= 0x0001u;
+            if (hy >  0.5f) g_pad_hat |= 0x0002u;
+            if (hx < -0.5f) g_pad_hat |= 0x0004u;
+            if (hx >  0.5f) g_pad_hat |= 0x0008u;
+            ogd_push_pad();
+            return 1;
+        }
+        if ((src & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN ||
+            (src & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE) {
+            int is_touch = (src & AINPUT_SOURCE_TOUCHSCREEN) == AINPUT_SOURCE_TOUCHSCREEN;
+            int action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
+            int x = (int)AMotionEvent_getX(event, 0);
+            int y = (int)AMotionEvent_getY(event, 0);
+            if (is_touch || ogd_imgui_is_open()) {
+                int vw = (g_app && g_app->window) ? ANativeWindow_getWidth(g_app->window) : 1920;
+                int vh = (g_app && g_app->window) ? ANativeWindow_getHeight(g_app->window) : 1080;
+                int im_act = action;
+                if (im_act == AMOTION_EVENT_ACTION_POINTER_DOWN) im_act = AMOTION_EVENT_ACTION_DOWN;
+                else if (im_act == AMOTION_EVENT_ACTION_POINTER_UP) im_act = AMOTION_EVENT_ACTION_UP;
+                if (ogd_imgui_on_touch(im_act, x, y, vw > 0 ? vw : 1920, vh > 0 ? vh : 1080)) {
+                    return 1;
+                }
+            }
+            rt_android_mouse_move(x, y);
+            if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+                if (is_touch) g_touch_park_ms = 0ull;
+                rt_android_mouse_button(0, 1, x, y);
+            } else if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_POINTER_UP ||
+                       action == AMOTION_EVENT_ACTION_CANCEL) {
+                rt_android_mouse_button(0, 0, x, y);
+                if (is_touch) g_touch_park_ms = ogd_now_ms() + 250ull;
+            }
+            return 1;
+        }
+    } else if (type == AINPUT_EVENT_TYPE_KEY) {
+        int32_t code = AKeyEvent_getKeyCode(event);
+        int32_t action = AKeyEvent_getAction(event);
+        int down = (action == AKEY_EVENT_ACTION_DOWN);
+        int up = (action == AKEY_EVENT_ACTION_UP);
+        if (!down && !up) return 0;
+
+        {
+            static int s_l3_held = 0;
+            static int s_r3_held = 0;
+            static int s_l3r3_latched = 0;
+            static int s_vmouse_before_r3 = 0;
+
+            if (code == AKEYCODE_BUTTON_THUMBL) {
+                s_l3_held = down ? 1 : 0;
+                if (down && s_r3_held && !s_l3r3_latched && AKeyEvent_getRepeatCount(event) == 0) {
+                    s_l3r3_latched = 1;
+                    atomic_store_explicit(&g_vmouse_on, s_vmouse_before_r3, memory_order_release);
+                    g_vmouse_vx = 0.0f;
+                    g_vmouse_vy = 0.0f;
+                    g_pad_buttons = 0u;
+                    g_pad_lt = 0u;
+                    g_pad_rt = 0u;
+                    ogd_push_pad();
+                    ogd_imgui_toggle();
+                    return 1;
+                }
+                if (!down && !s_r3_held) {
+                    s_l3r3_latched = 0;
+                }
+                if (s_l3r3_latched) {
+                    return 1;
+                }
+            }
+
+            if (code == AKEYCODE_BUTTON_THUMBR) {
+                s_r3_held = down ? 1 : 0;
+                if (down && AKeyEvent_getRepeatCount(event) == 0) {
+                    if (s_l3_held) {
+                        s_l3r3_latched = 1;
+                        g_pad_buttons = 0u;
+                        g_pad_lt = 0u;
+                        g_pad_rt = 0u;
+                        ogd_push_pad();
+                        ogd_imgui_toggle();
+                        return 1;
+                    }
+                    s_vmouse_before_r3 = atomic_load_explicit(&g_vmouse_on, memory_order_relaxed);
+                    int on = !s_vmouse_before_r3;
+                    atomic_store_explicit(&g_vmouse_on, on, memory_order_release);
+                    g_vmouse_vx = 0.0f;
+                    g_vmouse_vy = 0.0f;
+                    int bw = atomic_load(&g_buf_width);
+                    int bh = atomic_load(&g_buf_height);
+                    if (bw <= 0) bw = 1920;
+                    if (bh <= 0) bh = 1080;
+                    if (on) {
+                        int mx = 0, my = 0;
+                        ogd_android_get_mouse(&mx, &my, NULL);
+                        if (mx <= 0 && my <= 0) {
+                            mx = bw / 2;
+                            my = bh / 2;
+                        }
+                        g_vmouse_x = (float)mx;
+                        g_vmouse_y = (float)my;
+                        atomic_store_explicit(&g_vmouse_ix, mx, memory_order_relaxed);
+                        atomic_store_explicit(&g_vmouse_iy, my, memory_order_relaxed);
+                        g_pad_lx = 0; g_pad_ly = 0; g_pad_rx = 0; g_pad_ry = 0;
+                        ogd_push_pad();
+                        if (ogd_imgui_is_open()) ogd_imgui_on_mouse((float)mx, (float)my, 0, 0);
+                        else rt_android_mouse_move(mx, my);
+                    } else {
+                        if (g_vmouse_btn_l) {
+                            g_vmouse_btn_l = 0;
+                            if (ogd_imgui_is_open()) ogd_imgui_on_mouse(g_vmouse_x, g_vmouse_y, 1, 0);
+                            else rt_android_mouse_button(0, 0, (int)g_vmouse_x, (int)g_vmouse_y);
+                        }
+                        if (g_vmouse_btn_r) {
+                            g_vmouse_btn_r = 0;
+                            rt_android_mouse_button(1, 0, (int)g_vmouse_x, (int)g_vmouse_y);
+                        }
+                    }
+                    rt_log("OGD_VMOUSE: %s at (%d,%d)", on ? "ON" : "OFF", (int)g_vmouse_x, (int)g_vmouse_y);
+                }
+                if (!down && !s_l3_held) {
+                    s_l3r3_latched = 0;
+                }
+                return 1;
+            }
+        }
+
+        if (atomic_load_explicit(&g_vmouse_on, memory_order_acquire)) {
+            if (code == AKEYCODE_BUTTON_A) {
+                g_vmouse_btn_l = down ? 1 : 0;
+                if (ogd_imgui_is_open()) {
+                    ogd_imgui_on_mouse(g_vmouse_x, g_vmouse_y, 1, down ? 1 : 0);
+                } else {
+                    rt_android_mouse_button(0, down ? 1 : 0, (int)g_vmouse_x, (int)g_vmouse_y);
+                }
+                return 1;
+            }
+            if (code == AKEYCODE_BUTTON_X && !ogd_imgui_is_open()) {
+                g_vmouse_btn_r = down ? 1 : 0;
+                rt_android_mouse_button(1, down ? 1 : 0, (int)g_vmouse_x, (int)g_vmouse_y);
+                return 1;
+            }
+        }
+
+        if (code == AKEYCODE_BUTTON_L2 || code == AKEYCODE_BUTTON_R2) {
+            if (code == AKEYCODE_BUTTON_L2) g_pad_lt = down ? 255u : 0u;
+            else g_pad_rt = down ? 255u : 0u;
+            ogd_push_pad();
+            return 1;
+        }
+
+        uint16_t pad_bit = ((src & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD ||
+                            (src & AINPUT_SOURCE_DPAD) == AINPUT_SOURCE_DPAD ||
+                            (code >= AKEYCODE_BUTTON_A && code <= AKEYCODE_BUTTON_MODE) ||
+                            (code >= AKEYCODE_DPAD_UP && code <= AKEYCODE_DPAD_RIGHT))
+                               ? android_btn_to_xinput(code)
+                               : 0u;
+        if (ogd_imgui_is_open()) {
+            if (pad_bit || code == AKEYCODE_BACK || code == AKEYCODE_BUTTON_START || code == AKEYCODE_BUTTON_SELECT) {
+                ogd_imgui_on_key(code, down);
+                return 1;
+            }
+        }
+        if (pad_bit) {
+            if (down) g_pad_buttons |= pad_bit;
+            else g_pad_buttons &= (uint16_t)~pad_bit;
+            ogd_push_pad();
+            return 1;
+        }
+
+        uint32_t scan = 0;
+        int ext = 0;
+        uint32_t vk = android_key_to_vk(code, &scan, &ext);
+        uint32_t ch = down ? android_key_to_char(code, AKeyEvent_getMetaState(event)) : 0u;
+        if (vk) {
+            rt_android_key(vk, scan, ext, down);
+        }
+        if (ch) {
+            rt_android_char(ch);
+        }
+        if (vk || ch) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void android_main(struct android_app *app)
+{
+    g_app = app;
+    g_ogd_activity = app->activity;
+    char resolved_root[1024];
+    ogd_android_get_game_root(app->activity, resolved_root, sizeof(resolved_root));
+    if (resolved_root[0]) {
+        setenv("OGD_GAME_ROOT", resolved_root, 1);
+    } else if (!getenv("OGD_GAME_ROOT") && app->activity && app->activity->externalDataPath) {
+        setenv("OGD_GAME_ROOT", app->activity->externalDataPath, 0);
+    }
+    __android_log_print(ANDROID_LOG_INFO, "OpenGrimDawn", "OGD_GAME_ROOT=%s",
+                        getenv("OGD_GAME_ROOT") ? getenv("OGD_GAME_ROOT") : "(null)");
+    ogd_extract_bundled_fonts(app->activity ? app->activity->assetManager : NULL);
+    {
+        int uf = ogd_ui_font();
+        if (uf > 0) ogd_apply_ui_font(uf);
+    }
+    app->onAppCmd = ogd_on_app_cmd;
+    app->onInputEvent = ogd_on_input_event;
+
+    struct timespec prev_ts = {0};
+    int have_ts = 0;
+    int last_mx = -1, last_my = -1;
+
+    for (;;) {
+        int events = 0;
+        struct android_poll_source *source = NULL;
+        int vmouse = atomic_load_explicit(&g_vmouse_on, memory_order_acquire);
+        int ui_active = ogd_skills_ui_visible();
+        int need_tick = vmouse || (g_touch_park_ms != 0ull) || (ui_active && (g_lstick_held_dir != 0 || g_pad_stick_dpad != 0));
+        int rc = ALooper_pollOnce(need_tick ? 16 : -1, NULL, &events, (void **)&source);
+        if (rc >= 0 && source) {
+            source->process(app, source);
+        }
+        if (app->destroyRequested) return;
+
+        ui_active = ogd_skills_ui_visible();
+        if (g_touch_park_ms != 0ull) {
+            if (vmouse || ui_active) {
+                g_touch_park_ms = 0ull;
+            } else if (ogd_now_ms() >= g_touch_park_ms) {
+                g_touch_park_ms = 0ull;
+                rt_android_mouse_move(0, 0);
+            }
+        }
+        if (!ui_active) {
+            if (g_pad_stick_dpad || g_lstick_held_dir) {
+                g_pad_stick_dpad = 0u;
+                g_lstick_held_dir = 0u;
+                ogd_push_pad();
+            }
+        } else if (g_lstick_held_dir) {
+            uint64_t now = ogd_now_ms();
+            if (g_pad_stick_dpad && now >= g_lstick_pulse_end_ms) {
+                g_pad_stick_dpad = 0u;
+                ogd_push_pad();
+            } else if (!g_pad_stick_dpad && now >= g_lstick_next_ms) {
+                g_pad_stick_dpad = g_lstick_held_dir;
+                g_lstick_pulse_end_ms = now + 45ull;
+                g_lstick_next_ms = now + 120ull;
+                ogd_push_pad();
+            }
+        }
+
+        vmouse = atomic_load_explicit(&g_vmouse_on, memory_order_acquire);
+        if (vmouse) {
+            struct timespec now_ts;
+            clock_gettime(CLOCK_MONOTONIC, &now_ts);
+            float dt = 0.016f;
+            if (have_ts) {
+                dt = (float)(now_ts.tv_sec - prev_ts.tv_sec) +
+                     (float)(now_ts.tv_nsec - prev_ts.tv_nsec) * 1e-9f;
+                if (dt < 0.001f) dt = 0.001f;
+                if (dt > 0.05f) dt = 0.05f;
+            }
+            prev_ts = now_ts;
+            have_ts = 1;
+
+            if (g_vmouse_vx != 0.0f || g_vmouse_vy != 0.0f) {
+                int bw = atomic_load(&g_buf_width);
+                int bh = atomic_load(&g_buf_height);
+                if (bw <= 0) bw = 1920;
+                if (bh <= 0) bh = 1080;
+                g_vmouse_x += g_vmouse_vx * dt * 1050.0f;
+                g_vmouse_y += g_vmouse_vy * dt * 1050.0f;
+                if (g_vmouse_x < 0.0f) g_vmouse_x = 0.0f;
+                if (g_vmouse_y < 0.0f) g_vmouse_y = 0.0f;
+                if (g_vmouse_x > (float)(bw - 1)) g_vmouse_x = (float)(bw - 1);
+                if (g_vmouse_y > (float)(bh - 1)) g_vmouse_y = (float)(bh - 1);
+                int ix = (int)g_vmouse_x;
+                int iy = (int)g_vmouse_y;
+                if (ix != last_mx || iy != last_my) {
+                    last_mx = ix;
+                    last_my = iy;
+                    atomic_store_explicit(&g_vmouse_ix, ix, memory_order_relaxed);
+                    atomic_store_explicit(&g_vmouse_iy, iy, memory_order_relaxed);
+                    if (ogd_imgui_is_open()) ogd_imgui_on_mouse((float)ix, (float)iy, 0, 0);
+                    else rt_android_mouse_move(ix, iy);
+                }
+            }
+        } else {
+            have_ts = 0;
+            last_mx = -1;
+            last_my = -1;
+        }
+    }
+}
+
+__attribute__((visibility("hidden"))) int ogd_vmouse_get(float *out_x, float *out_y)
+{
+    int on = atomic_load_explicit(&g_vmouse_on, memory_order_acquire);
+    if (out_x) *out_x = (float)atomic_load_explicit(&g_vmouse_ix, memory_order_relaxed);
+    if (out_y) *out_y = (float)atomic_load_explicit(&g_vmouse_iy, memory_order_relaxed);
+    return on;
+}

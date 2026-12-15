@@ -1,0 +1,1077 @@
+#include "ogd_imgui_menu.h"
+
+#include "imgui.h"
+
+#include <android/input.h>
+#include <android/keycodes.h>
+#include <ctype.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
+
+extern "C" {
+const char *rt_data_root(void) __attribute__((weak));
+void ogd_scaling_mark_dirty(void) __attribute__((weak));
+void ogd_android_open_setup(void) __attribute__((weak));
+void ogd_android_open_crash_report(void) __attribute__((weak));
+void ogd_apply_ui_font(int font_id) __attribute__((weak));
+int  ogd_vmouse_get(float *out_x, float *out_y) __attribute__((weak));
+void ogd_vmouse_set(int enabled) __attribute__((weak));
+
+float ogd_audio_get_dialogue_boost(void) __attribute__((weak));
+void  ogd_audio_set_dialogue_boost(float v) __attribute__((weak));
+float ogd_audio_get_duck_floor(void) __attribute__((weak));
+void  ogd_audio_set_duck_floor(float v) __attribute__((weak));
+float ogd_audio_get_rolloff_scale(void) __attribute__((weak));
+void  ogd_audio_set_rolloff_scale(float v) __attribute__((weak));
+}
+
+namespace {
+
+constexpr float kPillX = 16.0f;
+constexpr float kPillY = 14.0f;
+constexpr float kPillW = 204.0f;
+constexpr float kPillH = 44.0f;
+
+struct QueuedEvent {
+    enum Type { TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP, MOUSE_MOVE, MOUSE_BTN, KEY, AXIS } type;
+    float x;
+    float y;
+    float hx;
+    float hy;
+    int keycode;
+    int down;
+};
+
+constexpr int kMaxEvents = 128;
+
+struct MenuSettings {
+    int upscaler = 0;       /* 0=none, 1=sgsr, 2=fsr1, 3=sgsr2, 4=npu */
+    int scale_3d = 0;       /* 0=100%, 1=83%, 2=67%, 3=50% */
+    int dynamic_res = 0;    /* 0/1 */
+    int oled_mode = 1;      /* 0=off, 1=rich, 2=aces */
+    int fps_cap = 0;        /* 0, 30, 40, 60, 90, 120 */
+    int camera_smooth = 1;  /* 0=off, 1=standard, 2=smooth */
+    int present_mode = 0;   /* 0=fifo, 1=mailbox */
+    int force_sw_bc = 0;    /* 0/1 */
+    int sw_bc_half_res = 0; /* 0/1 */
+    int ui_font = 0;        /* 0=original, 1=alegreya, 2=atkinson, 3=inter, 4=lexend */
+
+    float dialogue_boost = 2.4f;
+    float duck_floor = 0.30f;
+    float rolloff_scale = 1.0f;
+};
+
+struct Telemetry {
+    float fps = 0.0f;
+    int draws = 0;
+    int hw_bc = 1;
+    int present_mode = 0;
+    char gpu_name[128] = "Vulkan GPU";
+};
+
+pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+ImGuiContext *g_ctx = nullptr;
+int g_fb_w = 1920;
+int g_fb_h = 1080;
+bool g_open = false;
+bool g_just_opened = false;
+bool g_pill_tracking = false;
+bool g_popup_was_open = false;
+uint8_t g_prev_hat = 0;
+int g_active_tab = 0;
+int g_pending_tab = -1;
+uint64_t g_font_tex_id = 0;
+double g_last_time_s = 0.0;
+double g_saved_flash_until = 0.0;
+
+QueuedEvent g_events[kMaxEvents];
+int g_event_count = 0;
+
+MenuSettings g_cfg;
+Telemetry g_stats;
+ImFont *g_fonts[5] = {};
+
+double now_seconds() {
+    struct timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+void push_event_locked(const QueuedEvent &ev) {
+    if (g_event_count >= kMaxEvents) {
+        memmove(&g_events[0], &g_events[1], sizeof(QueuedEvent) * (kMaxEvents - 1));
+        g_event_count = kMaxEvents - 1;
+    }
+    g_events[g_event_count++] = ev;
+}
+
+void build_ini_path(char *out, size_t cap) {
+    const char *root = rt_data_root ? rt_data_root() : nullptr;
+    if (root && *root) {
+        snprintf(out, cap, "%s/scaling.ini", root);
+    } else {
+        snprintf(out, cap, "scaling.ini");
+    }
+}
+
+void build_data_file_path(const char *rel, char *out, size_t cap) {
+    const char *root = rt_data_root ? rt_data_root() : nullptr;
+    if (root && *root) {
+        snprintf(out, cap, "%s/%s", root, rel);
+    } else {
+        snprintf(out, cap, "%s", rel);
+    }
+}
+
+bool file_exists(const char *rel) {
+    char path[512];
+    build_data_file_path(rel, path, sizeof(path));
+    struct stat st {};
+    return stat(path, &st) == 0 && st.st_size > 0;
+}
+
+char *trim_str(char *s) {
+    while (*s && isspace((unsigned char)*s)) ++s;
+    size_t n = strlen(s);
+    while (n > 0 && isspace((unsigned char)s[n - 1])) s[--n] = '\0';
+    return s;
+}
+
+void load_settings_from_ini() {
+    MenuSettings cfg;
+    char path[512];
+    build_ini_path(path, sizeof(path));
+    FILE *f = fopen(path, "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            char *p = trim_str(line);
+            if (!*p || *p == '#' || *p == ';' || *p == '[') continue;
+            char *eq = strchr(p, '=');
+            if (!eq) continue;
+            *eq = '\0';
+            char *k = trim_str(p);
+            char *v = trim_str(eq + 1);
+            if (!strcasecmp(k, "upscaler")) {
+                if (!strcasecmp(v, "sgsr") || !strcasecmp(v, "sgsr1")) cfg.upscaler = 1;
+                else if (!strcasecmp(v, "fsr") || !strcasecmp(v, "fsr1")) cfg.upscaler = 2;
+                else if (!strcasecmp(v, "sgsr2")) cfg.upscaler = 3;
+                else if (!strcasecmp(v, "npu")) cfg.upscaler = 4;
+                else cfg.upscaler = 0;
+            } else if (!strcasecmp(k, "3d_scale")) {
+                cfg.scale_3d = atoi(v);
+                if (cfg.scale_3d < 0) cfg.scale_3d = 0;
+                if (cfg.scale_3d > 3) cfg.scale_3d = 3;
+            } else if (!strcasecmp(k, "dynamic_res")) {
+                cfg.dynamic_res = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
+            } else if (!strcasecmp(k, "oled_mode")) {
+                if (!strcasecmp(v, "0") || !strcasecmp(v, "off")) cfg.oled_mode = 0;
+                else if (!strcasecmp(v, "2") || !strcasecmp(v, "aces")) cfg.oled_mode = 2;
+                else cfg.oled_mode = 1;
+            } else if (!strcasecmp(k, "fps_cap")) {
+                cfg.fps_cap = atoi(v);
+            } else if (!strcasecmp(k, "camera_smooth")) {
+                if (!strcasecmp(v, "0") || !strcasecmp(v, "off")) cfg.camera_smooth = 0;
+                else if (!strcasecmp(v, "2") || !strcasecmp(v, "smooth")) cfg.camera_smooth = 2;
+                else cfg.camera_smooth = 1;
+            } else if (!strcasecmp(k, "present_mode")) {
+                cfg.present_mode = (!strcasecmp(v, "mailbox") || !strcasecmp(v, "1")) ? 1 : 0;
+            } else if (!strcasecmp(k, "force_sw_bc")) {
+                cfg.force_sw_bc = (!strcasecmp(v, "1") || !strcasecmp(v, "true")) ? 1 : 0;
+            } else if (!strcasecmp(k, "sw_bc_half_res")) {
+                cfg.sw_bc_half_res = (!strcasecmp(v, "1") || !strcasecmp(v, "true")) ? 1 : 0;
+            } else if (!strcasecmp(k, "ui_font")) {
+                cfg.ui_font = atoi(v);
+                if (cfg.ui_font < 0 || cfg.ui_font > 4) cfg.ui_font = 0;
+            } else if (!strcasecmp(k, "dialogue_boost")) {
+                cfg.dialogue_boost = strtof(v, nullptr);
+            } else if (!strcasecmp(k, "duck_floor")) {
+                cfg.duck_floor = strtof(v, nullptr);
+            } else if (!strcasecmp(k, "audio_rolloff")) {
+                cfg.rolloff_scale = strtof(v, nullptr);
+            }
+        }
+        fclose(f);
+    }
+    if (ogd_audio_get_dialogue_boost) cfg.dialogue_boost = ogd_audio_get_dialogue_boost();
+    if (ogd_audio_get_duck_floor) cfg.duck_floor = ogd_audio_get_duck_floor();
+    if (ogd_audio_get_rolloff_scale) cfg.rolloff_scale = ogd_audio_get_rolloff_scale();
+    g_cfg = cfg;
+}
+
+void save_settings_to_ini() {
+    char path[512];
+    char tmp[540];
+    build_ini_path(path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+
+    static const char *const kUpscalerNames[] = {"none", "sgsr", "fsr1", "sgsr2", "npu"};
+    const char *up_name = (g_cfg.upscaler >= 0 && g_cfg.upscaler <= 4) ? kUpscalerNames[g_cfg.upscaler] : "none";
+    const char *pm_name = g_cfg.present_mode ? "mailbox" : "fifo";
+
+    FILE *f = fopen(tmp, "w");
+    if (!f) f = fopen(path, "w");
+    if (f) {
+        fprintf(f, "# OpenGrimDawn Android configuration\n");
+        fprintf(f, "upscaler = %s\n", up_name);
+        fprintf(f, "3d_scale = %d\n", g_cfg.scale_3d);
+        fprintf(f, "dynamic_res = %d\n", g_cfg.dynamic_res ? 1 : 0);
+        fprintf(f, "oled_mode = %d\n", g_cfg.oled_mode);
+        fprintf(f, "fps_cap = %d\n", g_cfg.fps_cap);
+        fprintf(f, "camera_smooth = %d\n", g_cfg.camera_smooth);
+        fprintf(f, "present_mode = %s\n", pm_name);
+        fprintf(f, "force_sw_bc = %d\n", g_cfg.force_sw_bc ? 1 : 0);
+        fprintf(f, "sw_bc_half_res = %d\n", g_cfg.sw_bc_half_res ? 1 : 0);
+        fprintf(f, "ui_font = %d\n", g_cfg.ui_font);
+        fprintf(f, "dialogue_boost = %.2f\n", g_cfg.dialogue_boost);
+        fprintf(f, "duck_floor = %.2f\n", g_cfg.duck_floor);
+        fprintf(f, "audio_rolloff = %.2f\n", g_cfg.rolloff_scale);
+        fclose(f);
+        if (f) rename(tmp, path);
+    }
+    if (ogd_scaling_mark_dirty) ogd_scaling_mark_dirty();
+    g_saved_flash_until = now_seconds() + 2.0;
+}
+
+void apply_audio_knobs() {
+    if (ogd_audio_set_dialogue_boost) ogd_audio_set_dialogue_boost(g_cfg.dialogue_boost);
+    if (ogd_audio_set_duck_floor) ogd_audio_set_duck_floor(g_cfg.duck_floor);
+    if (ogd_audio_set_rolloff_scale) ogd_audio_set_rolloff_scale(g_cfg.rolloff_scale);
+}
+
+void apply_grimdawn_theme() {
+    ImGuiStyle &s = ImGui::GetStyle();
+    s = ImGuiStyle();
+    s.WindowRounding = 8.0f;
+    s.ChildRounding = 6.0f;
+    s.FrameRounding = 6.0f;
+    s.PopupRounding = 6.0f;
+    s.ScrollbarRounding = 8.0f;
+    s.GrabRounding = 6.0f;
+    s.TabRounding = 6.0f;
+    s.WindowBorderSize = 1.5f;
+    s.FrameBorderSize = 1.0f;
+    s.WindowPadding = ImVec2(18.0f, 16.0f);
+    s.FramePadding = ImVec2(14.0f, 9.0f);
+    s.ItemSpacing = ImVec2(12.0f, 10.0f);
+    s.ItemInnerSpacing = ImVec2(8.0f, 6.0f);
+    s.ScrollbarSize = 24.0f;
+    s.GrabMinSize = 20.0f;
+
+    ImVec4 *c = s.Colors;
+    c[ImGuiCol_Text]                 = ImVec4(0.94f, 0.90f, 0.82f, 1.00f);
+    c[ImGuiCol_TextDisabled]         = ImVec4(0.56f, 0.52f, 0.46f, 1.00f);
+    c[ImGuiCol_WindowBg]             = ImVec4(0.07f, 0.065f, 0.06f, 0.94f);
+    c[ImGuiCol_ChildBg]              = ImVec4(0.09f, 0.085f, 0.08f, 0.72f);
+    c[ImGuiCol_PopupBg]              = ImVec4(0.10f, 0.09f, 0.08f, 0.98f);
+    c[ImGuiCol_Border]               = ImVec4(0.55f, 0.42f, 0.22f, 0.72f);
+    c[ImGuiCol_BorderShadow]         = ImVec4(0.00f, 0.00f, 0.00f, 0.45f);
+    c[ImGuiCol_FrameBg]              = ImVec4(0.16f, 0.14f, 0.12f, 0.92f);
+    c[ImGuiCol_FrameBgHovered]       = ImVec4(0.25f, 0.21f, 0.16f, 0.96f);
+    c[ImGuiCol_FrameBgActive]        = ImVec4(0.36f, 0.28f, 0.18f, 1.00f);
+    c[ImGuiCol_TitleBg]              = ImVec4(0.11f, 0.095f, 0.08f, 1.00f);
+    c[ImGuiCol_TitleBgActive]        = ImVec4(0.18f, 0.14f, 0.10f, 1.00f);
+    c[ImGuiCol_CheckMark]            = ImVec4(0.92f, 0.72f, 0.34f, 1.00f);
+    c[ImGuiCol_SliderGrab]           = ImVec4(0.76f, 0.56f, 0.26f, 1.00f);
+    c[ImGuiCol_SliderGrabActive]     = ImVec4(0.95f, 0.74f, 0.36f, 1.00f);
+    c[ImGuiCol_Button]               = ImVec4(0.22f, 0.18f, 0.13f, 0.95f);
+    c[ImGuiCol_ButtonHovered]        = ImVec4(0.38f, 0.29f, 0.17f, 1.00f);
+    c[ImGuiCol_ButtonActive]         = ImVec4(0.56f, 0.41f, 0.21f, 1.00f);
+    c[ImGuiCol_Header]               = ImVec4(0.28f, 0.22f, 0.14f, 0.85f);
+    c[ImGuiCol_HeaderHovered]        = ImVec4(0.42f, 0.32f, 0.18f, 0.95f);
+    c[ImGuiCol_HeaderActive]         = ImVec4(0.54f, 0.40f, 0.21f, 1.00f);
+    c[ImGuiCol_Tab]                  = ImVec4(0.15f, 0.13f, 0.10f, 0.92f);
+    c[ImGuiCol_TabHovered]           = ImVec4(0.38f, 0.29f, 0.17f, 1.00f);
+    c[ImGuiCol_TabSelected]          = ImVec4(0.52f, 0.38f, 0.19f, 1.00f);
+    c[ImGuiCol_TabSelectedOverline]  = ImVec4(0.92f, 0.72f, 0.34f, 1.00f);
+    c[ImGuiCol_Separator]            = ImVec4(0.45f, 0.35f, 0.19f, 0.55f);
+    c[ImGuiCol_NavHighlight]         = ImVec4(0.96f, 0.76f, 0.36f, 1.00f);
+}
+
+ImGuiKey map_android_key(int keycode) {
+    switch (keycode) {
+        case AKEYCODE_DPAD_UP:       return ImGuiKey_GamepadDpadUp;
+        case AKEYCODE_DPAD_DOWN:     return ImGuiKey_GamepadDpadDown;
+        case AKEYCODE_DPAD_LEFT:     return ImGuiKey_GamepadDpadLeft;
+        case AKEYCODE_DPAD_RIGHT:    return ImGuiKey_GamepadDpadRight;
+        case AKEYCODE_BUTTON_A:      return ImGuiKey_GamepadFaceDown;
+        case AKEYCODE_BUTTON_B:      return ImGuiKey_GamepadFaceRight;
+        case AKEYCODE_BUTTON_X:      return ImGuiKey_GamepadFaceLeft;
+        case AKEYCODE_BUTTON_Y:      return ImGuiKey_GamepadFaceUp;
+        case AKEYCODE_BUTTON_L1:     return ImGuiKey_GamepadL1;
+        case AKEYCODE_BUTTON_R1:     return ImGuiKey_GamepadR1;
+        case AKEYCODE_BUTTON_START:  return ImGuiKey_GamepadStart;
+        case AKEYCODE_BUTTON_SELECT: return ImGuiKey_GamepadBack;
+        case AKEYCODE_BACK:          return ImGuiKey_Escape;
+        default:                     return ImGuiKey_None;
+    }
+}
+
+void drain_events_locked() {
+    ImGuiIO &io = ImGui::GetIO();
+    for (int i = 0; i < g_event_count; ++i) {
+        const QueuedEvent &ev = g_events[i];
+        switch (ev.type) {
+            case QueuedEvent::TOUCH_DOWN:
+                io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+                io.AddMousePosEvent(ev.x, ev.y);
+                io.AddMouseButtonEvent(0, true);
+                break;
+            case QueuedEvent::TOUCH_MOVE:
+                io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+                io.AddMousePosEvent(ev.x, ev.y);
+                break;
+            case QueuedEvent::TOUCH_UP:
+                io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+                io.AddMousePosEvent(ev.x, ev.y);
+                io.AddMouseButtonEvent(0, false);
+                break;
+            case QueuedEvent::MOUSE_MOVE:
+                io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+                io.AddMousePosEvent(ev.x, ev.y);
+                break;
+            case QueuedEvent::MOUSE_BTN:
+                io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+                io.AddMousePosEvent(ev.x, ev.y);
+                io.AddMouseButtonEvent(0, ev.down != 0);
+                break;
+            case QueuedEvent::KEY: {
+                ImGuiKey ik = map_android_key(ev.keycode);
+                if (ik != ImGuiKey_None) {
+                    io.AddKeyEvent(ik, ev.down != 0);
+                }
+                if (ev.down && ev.keycode == AKEYCODE_BUTTON_L1) {
+                    g_pending_tab = (g_active_tab + 3) % 4;
+                } else if (ev.down && ev.keycode == AKEYCODE_BUTTON_R1) {
+                    g_pending_tab = (g_active_tab + 1) % 4;
+                } else if (ev.down && (ev.keycode == AKEYCODE_BUTTON_START || ev.keycode == AKEYCODE_BACK)) {
+                    g_open = false;
+                } else if (!ev.down && ev.keycode == AKEYCODE_BUTTON_B && !g_popup_was_open) {
+                    g_open = false;
+                }
+                break;
+            }
+            case QueuedEvent::AXIS: {
+                const float dz = 0.25f;
+                float lx = ev.x;
+                float ly = ev.y;
+                io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickLeft,  lx < -dz, lx < -dz ? fminf(1.0f, (-lx - dz) / (1.0f - dz)) : 0.0f);
+                io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickRight, lx >  dz, lx >  dz ? fminf(1.0f, ( lx - dz) / (1.0f - dz)) : 0.0f);
+                io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickUp,    ly < -dz, ly < -dz ? fminf(1.0f, (-ly - dz) / (1.0f - dz)) : 0.0f);
+                io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickDown,  ly >  dz, ly >  dz ? fminf(1.0f, ( ly - dz) / (1.0f - dz)) : 0.0f);
+
+                uint8_t hat = 0;
+                if (ev.hx < -0.5f) hat |= 1u;
+                if (ev.hx >  0.5f) hat |= 2u;
+                if (ev.hy < -0.5f) hat |= 4u;
+                if (ev.hy >  0.5f) hat |= 8u;
+                uint8_t changed = hat ^ g_prev_hat;
+                if (changed & 1u) io.AddKeyEvent(ImGuiKey_GamepadDpadLeft,  (hat & 1u) != 0);
+                if (changed & 2u) io.AddKeyEvent(ImGuiKey_GamepadDpadRight, (hat & 2u) != 0);
+                if (changed & 4u) io.AddKeyEvent(ImGuiKey_GamepadDpadUp,    (hat & 4u) != 0);
+                if (changed & 8u) io.AddKeyEvent(ImGuiKey_GamepadDpadDown,  (hat & 8u) != 0);
+                g_prev_hat = hat;
+                break;
+            }
+        }
+    }
+    g_event_count = 0;
+}
+
+void draw_pill() {
+    ImGui::SetNextWindowPos(ImVec2(kPillX, kPillY), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(kPillW, kPillH), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav;
+    if (ImGui::Begin("##OgdMenuPill", nullptr, flags)) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.08f, 0.07f, 0.06f, 0.56f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.14f, 0.10f, 0.78f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.92f, 0.84f, 0.64f, 0.88f));
+        if (ImGui::Button("Menu  [L3+R3]", ImVec2(kPillW, kPillH))) {
+            g_open = true;
+            g_just_opened = true;
+            load_settings_from_ini();
+        }
+        ImGui::PopStyleColor(3);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+}
+
+void draw_graphics_tab() {
+    bool changed = false;
+
+    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Quick Performance Presets");
+    if (ImGui::Button("Low (Budget)", ImVec2(205.0f, 38.0f))) {
+        g_cfg.upscaler = 1;
+        g_cfg.scale_3d = 2;
+        g_cfg.dynamic_res = 1;
+        g_cfg.oled_mode = 0;
+        g_cfg.fps_cap = 30;
+        g_cfg.present_mode = 0;
+        g_cfg.sw_bc_half_res = 1;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Medium (Balanced)", ImVec2(275.0f, 38.0f))) {
+        g_cfg.upscaler = 1;
+        g_cfg.scale_3d = 1;
+        g_cfg.dynamic_res = 1;
+        g_cfg.oled_mode = 0;
+        g_cfg.fps_cap = 60;
+        g_cfg.present_mode = 0;
+        g_cfg.sw_bc_half_res = 0;
+        changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("High (Odin 3 / Flagship)", ImVec2(335.0f, 38.0f))) {
+        g_cfg.upscaler = 0;
+        g_cfg.scale_3d = 0;
+        g_cfg.dynamic_res = 0;
+        g_cfg.oled_mode = 1;
+        g_cfg.fps_cap = 0;
+        g_cfg.present_mode = 0;
+        g_cfg.sw_bc_half_res = 0;
+        changed = true;
+    }
+    ImGui::Separator();
+
+    static const char *const kFonts[] = {
+        "Original (Grim Dawn)",
+        "Alegreya Sans (Recommended)",
+        "Atkinson Hyperlegible",
+        "Inter",
+        "Lexend"
+    };
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::Combo("UI Font (Game + Menu)", &g_cfg.ui_font, kFonts, 5)) {
+        if (ogd_apply_ui_font) ogd_apply_ui_font(g_cfg.ui_font);
+        changed = true;
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextUnformatted("Menu updates live; restart game to apply font to all in-game text.");
+    ImGui::PopStyleColor();
+    ImGui::Separator();
+
+    static const char *const kUpscalers[] = {
+        "None (Native)",
+        "SGSR v1 (Spatial)",
+        "FSR 1.0 (EASU + RCAS)",
+        "SGSR v2 (Temporal)",
+        "NPU QuickSRNet"
+    };
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::Combo("Upscaler", &g_cfg.upscaler, kUpscalers, 5)) changed = true;
+
+    static const char *const kScales[] = {
+        "100% Native",
+        "83% Balanced (5/6)",
+        "67% Performance (4/6)",
+        "50% Ultra Perf (3/6)"
+    };
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::Combo("3D Render Scale", &g_cfg.scale_3d, kScales, 4)) changed = true;
+
+    bool dyn = g_cfg.dynamic_res != 0;
+    if (ImGui::Checkbox("Dynamic Resolution Scaling", &dyn)) {
+        g_cfg.dynamic_res = dyn ? 1 : 0;
+        changed = true;
+    }
+
+    static const char *const kOled[] = {
+        "Off (Original Gamma)",
+        "OLED Rich (Deband + Deep Blacks)",
+        "Filmic ACES (High Contrast)"
+    };
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::Combo("OLED Grading Mode", &g_cfg.oled_mode, kOled, 3)) changed = true;
+
+    static const int kCaps[] = {0, 30, 40, 60, 90, 120};
+    static const char *const kCapLabels[] = {"Uncapped (Display Max)", "30 FPS", "40 FPS", "60 FPS", "90 FPS", "120 FPS"};
+    int cap_idx = 0;
+    for (int i = 0; i < 6; ++i) {
+        if (g_cfg.fps_cap == kCaps[i]) { cap_idx = i; break; }
+    }
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::Combo("FPS Cap", &cap_idx, kCapLabels, 6)) {
+        g_cfg.fps_cap = kCaps[cap_idx];
+        changed = true;
+    }
+
+    static const char *const kPresentModes[] = {
+        "FIFO (Standard VSync - Recommended)",
+        "Mailbox (Low Latency)"
+    };
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::Combo("Swapchain Present Mode", &g_cfg.present_mode, kPresentModes, 2)) changed = true;
+
+    ImGui::Separator();
+    bool sw_bc = g_cfg.force_sw_bc != 0;
+    if (ImGui::Checkbox("Force Software BC1-BC5 Texture Decode (Mali Compatibility Test)", &sw_bc)) {
+        g_cfg.force_sw_bc = sw_bc ? 1 : 0;
+        changed = true;
+    }
+    bool sw_half = g_cfg.sw_bc_half_res != 0;
+    if (ImGui::Checkbox("Half-Res Software BC Textures (4x Less RAM on Mali)", &sw_half)) {
+        g_cfg.sw_bc_half_res = sw_half ? 1 : 0;
+        changed = true;
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Software BCn fallback engages automatically on GPUs lacking hardware BC support.");
+    ImGui::PopStyleColor();
+
+    if (changed) save_settings_to_ini();
+}
+
+void draw_camera_input_tab() {
+    bool changed = false;
+    static const char *const kCamModes[] = {
+        "Off (Raw Engine Camera)",
+        "Standard (Smooth Dash & Movement)",
+        "Extra Smooth (Softer Damping)"
+    };
+    ImGui::SetNextItemWidth(520.0f);
+    if (ImGui::Combo("Camera & Dash Smoothing", &g_cfg.camera_smooth, kCamModes, 3)) changed = true;
+    if (changed) save_settings_to_ini();
+
+    ImGui::Spacing();
+    bool vm = ogd_vmouse_get ? (ogd_vmouse_get(nullptr, nullptr) != 0) : false;
+    if (ImGui::Checkbox("Virtual Mouse Mode (R3 Toggle)", &vm)) {
+        if (ogd_vmouse_set) ogd_vmouse_set(vm ? 1 : 0);
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Controller Shortcuts");
+    ImGui::BulletText("L3 + R3          : Toggle This Menu");
+    ImGui::BulletText("R3 (Right Stick) : Toggle Virtual Mouse Cursor");
+    ImGui::BulletText("Left Stick       : Move / Navigate Menus");
+    ImGui::BulletText("D-Pad / Face     : Skills, Inventory & Dialogue");
+}
+
+void draw_audio_tab() {
+    bool audio_changed = false;
+    bool save_needed = false;
+
+    ImGui::SetNextItemWidth(380.0f);
+    if (ImGui::SliderFloat("NPC Dialogue Boost", &g_cfg.dialogue_boost, 1.0f, 3.5f, "%.2fx")) {
+        audio_changed = true;
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) save_needed = true;
+
+    float duck_pct = g_cfg.duck_floor * 100.0f;
+    ImGui::SetNextItemWidth(380.0f);
+    if (ImGui::SliderFloat("Ambient Ducking During Dialogue", &duck_pct, 15.0f, 100.0f, "%.0f%%")) {
+        g_cfg.duck_floor = duck_pct * 0.01f;
+        audio_changed = true;
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) save_needed = true;
+
+    ImGui::SetNextItemWidth(380.0f);
+    if (ImGui::SliderFloat("3D Environmental Rolloff", &g_cfg.rolloff_scale, 0.25f, 2.00f, "%.2fx")) {
+        audio_changed = true;
+    }
+    if (ImGui::IsItemDeactivatedAfterEdit()) save_needed = true;
+
+    ImGui::Spacing();
+    if (ImGui::Button("Reset Audio Defaults")) {
+        g_cfg.dialogue_boost = 2.4f;
+        g_cfg.duck_floor = 0.30f;
+        g_cfg.rolloff_scale = 1.0f;
+        audio_changed = true;
+        save_needed = true;
+    }
+    if (audio_changed) apply_audio_knobs();
+    if (save_needed) save_settings_to_ini();
+}
+
+void draw_system_dlc_tab() {
+    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Renderer Telemetry");
+    ImGui::Text("GPU: %s", g_stats.gpu_name);
+    float ms = (g_stats.fps > 0.1f) ? (1000.0f / g_stats.fps) : 0.0f;
+    ImGui::Text("Frame Rate: %.1f FPS (%.2f ms)   |   Draws/Frame: %d", g_stats.fps, ms, g_stats.draws);
+    ImGui::Text("Textures: %s   |   Swapchain: %s",
+                g_stats.hw_bc ? "Hardware BC1-BC7" : "Software RGBA8 Fallback",
+                g_stats.present_mode == 1 ? "Mailbox" : "FIFO (VSync)");
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Installed Data & Expansions (Steam / GOG)");
+    auto status_row = [](const char *label, const char *rel) {
+        bool ok = file_exists(rel);
+        ImGui::TextColored(ok ? ImVec4(0.42f, 0.90f, 0.48f, 1.0f) : ImVec4(0.65f, 0.60f, 0.55f, 1.0f),
+                           "%s  %s", ok ? "[OK]" : "[--]", label);
+    };
+    status_row("Grim Dawn Base Game (database/database.arz)", "database/database.arz");
+    {
+        bool sm0 = file_exists("mods/survivalmode/database/SurvivalMode.arz") ||
+                   file_exists("mods/survivalmode/database/survivalmode.arz");
+        bool sm1 = file_exists("survivalmode1/database/SurvivalMode1.arz") ||
+                   file_exists("survivalmode1/database/survivalmode1.arz");
+        bool sm2 = file_exists("survivalmode2/database/SurvivalMode2.arz") ||
+                   file_exists("survivalmode2/database/survivalmode2.arz");
+        bool sm3 = file_exists("survivalmode3/database/SurvivalMode3.arz") ||
+                   file_exists("survivalmode3/database/survivalmode3.arz");
+        bool ok = sm0 || sm1 || sm2 || sm3;
+        if (ok) {
+            char detail[64] = {0};
+            auto add_tier = [&](const char *t) {
+                if (detail[0]) strncat(detail, " + ", sizeof(detail) - strlen(detail) - 1);
+                strncat(detail, t, sizeof(detail) - strlen(detail) - 1);
+            };
+            if (sm0) add_tier("Base");
+            if (sm1) add_tier("AoM");
+            if (sm2) add_tier("FG");
+            if (sm3) add_tier("FoA");
+            ImGui::TextColored(ImVec4(0.42f, 0.90f, 0.48f, 1.0f),
+                               "[OK]  Crucible DLC (%s)", detail);
+        } else {
+            ImGui::TextColored(ImVec4(0.65f, 0.60f, 0.55f, 1.0f),
+                               "[--]  Crucible DLC (survivalmode)");
+        }
+    }
+    status_row("Ashes of Malmouth (gdx1)", "gdx1/database/GDX1.arz");
+    status_row("Forgotten Gods (gdx2)", "gdx2/database/GDX2.arz");
+    status_row("Fangs of Asterkarn (gdx3)", "gdx3/database/GDX3.arz");
+
+    ImGui::Spacing();
+    if (ImGui::Button("Manage / Install Files (Steam & GOG)", ImVec2(390.0f, 48.0f))) {
+        g_open = false;
+        if (ogd_android_open_setup) ogd_android_open_setup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Crash / Diagnostic Report", ImVec2(280.0f, 48.0f))) {
+        g_open = false;
+        if (ogd_android_open_crash_report) ogd_android_open_crash_report();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Save scaling.ini", ImVec2(200.0f, 48.0f))) {
+        save_settings_to_ini();
+    }
+}
+
+void draw_menu_overlay() {
+    ImDrawList *bg = ImGui::GetBackgroundDrawList();
+    bg->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2((float)g_fb_w, (float)g_fb_h), IM_COL32(8, 7, 6, 145));
+
+    float win_w = fminf(1140.0f, (float)g_fb_w * 0.90f);
+    float win_h = fminf(700.0f, (float)g_fb_h * 0.88f);
+    ImGui::SetNextWindowPos(ImVec2((float)g_fb_w * 0.5f, (float)g_fb_h * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(win_w, win_h), ImGuiCond_Always);
+    if (g_just_opened) {
+        ImGui::SetNextWindowFocus();
+        g_just_opened = false;
+    }
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
+    bool open_flag = true;
+    if (ImGui::Begin("OpenGrimDawn Settings", &open_flag, flags)) {
+        if (!open_flag) g_open = false;
+
+        if (ImGui::BeginTabBar("##OgdTabs")) {
+            static const char *const kTabNames[4] = {"Graphics", "Camera & Input", "Audio", "System & DLC"};
+            for (int i = 0; i < 4; ++i) {
+                ImGuiTabItemFlags tf = (g_pending_tab == i) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+                if (ImGui::BeginTabItem(kTabNames[i], nullptr, tf)) {
+                    g_active_tab = i;
+                    if (g_pending_tab == i) g_pending_tab = -1;
+                    ImGui::BeginChild("##TabBody", ImVec2(0.0f, -54.0f), ImGuiChildFlags_Borders);
+                    switch (i) {
+                        case 0: draw_graphics_tab(); break;
+                        case 1: draw_camera_input_tab(); break;
+                        case 2: draw_audio_tab(); break;
+                        case 3: draw_system_dlc_tab(); break;
+                    }
+                    ImGui::EndChild();
+                    ImGui::EndTabItem();
+                }
+            }
+            ImGui::EndTabBar();
+        }
+
+        ImGui::Separator();
+        if (ImGui::Button("Close Menu", ImVec2(170.0f, 38.0f))) {
+            g_open = false;
+        }
+        ImGui::SameLine();
+        if (now_seconds() < g_saved_flash_until) {
+            ImGui::TextColored(ImVec4(0.42f, 0.90f, 0.48f, 1.0f), "Saved scaling.ini");
+            ImGui::SameLine();
+        }
+        ImGui::TextDisabled("A: Select  |  B / Start: Close  |  L1 / R1: Tabs  |  Touch");
+    }
+    ImGui::End();
+    g_popup_was_open = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+
+    float vx = 0.0f, vy = 0.0f;
+    if (ogd_vmouse_get && ogd_vmouse_get(&vx, &vy)) {
+        ImDrawList *fg = ImGui::GetForegroundDrawList();
+        const ImVec2 outline[4] = {
+            ImVec2(vx - 1.0f, vy - 1.0f),
+            ImVec2(vx - 1.0f, vy + 28.0f),
+            ImVec2(vx + 8.5f, vy + 21.0f),
+            ImVec2(vx + 20.5f, vy + 20.5f),
+        };
+        const ImVec2 fill[4] = {
+            ImVec2(vx, vy),
+            ImVec2(vx, vy + 25.0f),
+            ImVec2(vx + 8.0f, vy + 18.5f),
+            ImVec2(vx + 18.0f, vy + 18.0f),
+        };
+        fg->AddConvexPolyFilled(outline, 4, IM_COL32(16, 12, 8, 235));
+        fg->AddConvexPolyFilled(fill, 4, IM_COL32(246, 212, 120, 255));
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+void ogd_imgui_init(int width, int height) {
+    pthread_mutex_lock(&g_lock);
+    if (width > 0) g_fb_w = width;
+    if (height > 0) g_fb_h = height;
+    if (!g_ctx) {
+        IMGUI_CHECKVERSION();
+        g_ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(g_ctx);
+        ImGuiIO &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+        io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+        io.DisplaySize = ImVec2((float)g_fb_w, (float)g_fb_h);
+
+        ImFontConfig fcfg;
+        fcfg.SizePixels = 26.0f;
+        fcfg.OversampleH = 1;
+        fcfg.OversampleV = 1;
+        g_fonts[0] = io.Fonts->AddFontDefault(&fcfg);
+
+        static const char *const kFontFiles[5] = {
+            nullptr,
+            "ogd_fonts/alegreya_sans.ttf",
+            "ogd_fonts/atkinson_hyperlegible.ttf",
+            "ogd_fonts/inter.ttf",
+            "ogd_fonts/lexend.ttf",
+        };
+        for (int i = 1; i <= 4; ++i) {
+            char fpath[512];
+            build_data_file_path(kFontFiles[i], fpath, sizeof(fpath));
+            struct stat st {};
+            if (stat(fpath, &st) == 0 && st.st_size > 0) {
+                ImFontConfig tcfg;
+                tcfg.OversampleH = 2;
+                tcfg.OversampleV = 1;
+                g_fonts[i] = io.Fonts->AddFontFromFileTTF(fpath, 25.0f, &tcfg);
+            }
+            if (!g_fonts[i]) g_fonts[i] = g_fonts[0];
+        }
+        io.Fonts->Build();
+
+        apply_grimdawn_theme();
+        load_settings_from_ini();
+        apply_audio_knobs();
+        g_last_time_s = now_seconds();
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void ogd_imgui_resize(int width, int height) {
+    pthread_mutex_lock(&g_lock);
+    if (width > 0) g_fb_w = width;
+    if (height > 0) g_fb_h = height;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void ogd_imgui_shutdown(void) {
+    pthread_mutex_lock(&g_lock);
+    if (g_ctx) {
+        ImGui::SetCurrentContext(g_ctx);
+        ImGui::DestroyContext(g_ctx);
+        g_ctx = nullptr;
+    }
+    g_font_tex_id = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void ogd_imgui_toggle(void) {
+    pthread_mutex_lock(&g_lock);
+    g_open = !g_open;
+    g_pill_tracking = false;
+    g_prev_hat = 0;
+    if (g_open) {
+        g_just_opened = true;
+        load_settings_from_ini();
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void ogd_imgui_set_open(int open) {
+    pthread_mutex_lock(&g_lock);
+    g_open = (open != 0);
+    g_pill_tracking = false;
+    g_prev_hat = 0;
+    if (g_open) {
+        g_just_opened = true;
+        load_settings_from_ini();
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+int ogd_imgui_is_open(void) {
+    pthread_mutex_lock(&g_lock);
+    int r = g_open ? 1 : 0;
+    pthread_mutex_unlock(&g_lock);
+    return r;
+}
+
+int ogd_imgui_on_touch(int action, int x, int y, int view_w, int view_h) {
+    pthread_mutex_lock(&g_lock);
+    float sx = (view_w > 0) ? ((float)x * (float)g_fb_w / (float)view_w) : (float)x;
+    float sy = (view_h > 0) ? ((float)y * (float)g_fb_h / (float)view_h) : (float)y;
+
+    if (!g_open) {
+        bool in_pill = (sx >= kPillX - 10.0f && sx <= kPillX + kPillW + 14.0f &&
+                        sy >= kPillY - 10.0f && sy <= kPillY + kPillH + 14.0f);
+        if (action == AMOTION_EVENT_ACTION_DOWN && in_pill) {
+            g_pill_tracking = true;
+            pthread_mutex_unlock(&g_lock);
+            return 1;
+        }
+        if (g_pill_tracking) {
+            if (action == AMOTION_EVENT_ACTION_UP) {
+                g_pill_tracking = false;
+                if (in_pill) {
+                    g_open = true;
+                    g_just_opened = true;
+                    g_prev_hat = 0;
+                    load_settings_from_ini();
+                }
+            } else if (action == AMOTION_EVENT_ACTION_CANCEL) {
+                g_pill_tracking = false;
+            }
+            pthread_mutex_unlock(&g_lock);
+            return 1;
+        }
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+
+    QueuedEvent ev {};
+    ev.x = sx;
+    ev.y = sy;
+    if (action == AMOTION_EVENT_ACTION_DOWN) ev.type = QueuedEvent::TOUCH_DOWN;
+    else if (action == AMOTION_EVENT_ACTION_MOVE) ev.type = QueuedEvent::TOUCH_MOVE;
+    else ev.type = QueuedEvent::TOUCH_UP;
+    push_event_locked(ev);
+    pthread_mutex_unlock(&g_lock);
+    return 1;
+}
+
+int ogd_imgui_on_key(int keycode, int down) {
+    pthread_mutex_lock(&g_lock);
+    if (!g_open) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    QueuedEvent ev {};
+    ev.type = QueuedEvent::KEY;
+    ev.keycode = keycode;
+    ev.down = down ? 1 : 0;
+    push_event_locked(ev);
+    pthread_mutex_unlock(&g_lock);
+    return 1;
+}
+
+int ogd_imgui_on_axis(float lx, float ly, float hx, float hy) {
+    pthread_mutex_lock(&g_lock);
+    if (!g_open) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    QueuedEvent ev {};
+    ev.type = QueuedEvent::AXIS;
+    ev.x = lx;
+    ev.y = ly;
+    ev.hx = hx;
+    ev.hy = hy;
+    push_event_locked(ev);
+    pthread_mutex_unlock(&g_lock);
+    return 1;
+}
+
+void ogd_imgui_on_mouse(float x, float y, int has_btn, int down) {
+    pthread_mutex_lock(&g_lock);
+    if (!g_open) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    QueuedEvent ev {};
+    ev.type = has_btn ? QueuedEvent::MOUSE_BTN : QueuedEvent::MOUSE_MOVE;
+    ev.x = x;
+    ev.y = y;
+    ev.down = down ? 1 : 0;
+    push_event_locked(ev);
+    pthread_mutex_unlock(&g_lock);
+}
+
+void ogd_imgui_set_stats(float fps, int draws, int hw_bc, int present_mode, const char *gpu_name) {
+    pthread_mutex_lock(&g_lock);
+    g_stats.fps = fps;
+    g_stats.draws = draws;
+    g_stats.hw_bc = hw_bc;
+    g_stats.present_mode = present_mode;
+    if (gpu_name && *gpu_name) {
+        snprintf(g_stats.gpu_name, sizeof(g_stats.gpu_name), "%s", gpu_name);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void ogd_imgui_get_font_rgba8(unsigned char **out_pixels, int *out_w, int *out_h) {
+    pthread_mutex_lock(&g_lock);
+    if (!g_ctx) {
+        pthread_mutex_unlock(&g_lock);
+        if (out_pixels) *out_pixels = nullptr;
+        if (out_w) *out_w = 0;
+        if (out_h) *out_h = 0;
+        return;
+    }
+    ImGui::SetCurrentContext(g_ctx);
+    ImGuiIO &io = ImGui::GetIO();
+    io.Fonts->GetTexDataAsRGBA32(out_pixels, out_w, out_h);
+    pthread_mutex_unlock(&g_lock);
+}
+
+void ogd_imgui_set_font_tex_id(uint64_t tex_id) {
+    pthread_mutex_lock(&g_lock);
+    g_font_tex_id = tex_id;
+    if (g_ctx) {
+        ImGui::SetCurrentContext(g_ctx);
+        ImGui::GetIO().Fonts->SetTexID((ImTextureID)(uintptr_t)tex_id);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+static OgdImVert *g_flat_vtx = nullptr;
+static uint32_t g_flat_vtx_cap = 0;
+static uint16_t *g_flat_idx = nullptr;
+static uint32_t g_flat_idx_cap = 0;
+static OgdImCmd *g_flat_cmds = nullptr;
+static uint32_t g_flat_cmd_cap = 0;
+
+static_assert(sizeof(ImDrawVert) == sizeof(OgdImVert), "OgdImVert size mismatch");
+static_assert(sizeof(ImDrawIdx) == sizeof(uint16_t), "ImDrawIdx must be 16-bit");
+
+int ogd_imgui_build_c_frame(OgdImFrame *out_frame) {
+    if (!out_frame) return 0;
+    memset(out_frame, 0, sizeof(*out_frame));
+
+    pthread_mutex_lock(&g_lock);
+    if (!g_ctx || !g_font_tex_id) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    ImGui::SetCurrentContext(g_ctx);
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2((float)g_fb_w, (float)g_fb_h);
+    double t = now_seconds();
+    float dt = (g_last_time_s > 0.0) ? (float)(t - g_last_time_s) : (1.0f / 60.0f);
+    if (dt < 0.0005f) dt = 0.0005f;
+    if (dt > 0.1f) dt = 0.1f;
+    g_last_time_s = t;
+    io.DeltaTime = dt;
+
+    drain_events_locked();
+
+    ImGui::NewFrame();
+    ImFont *active_font = (g_cfg.ui_font >= 0 && g_cfg.ui_font <= 4 && g_fonts[g_cfg.ui_font])
+                              ? g_fonts[g_cfg.ui_font]
+                              : nullptr;
+    if (active_font) ImGui::PushFont(active_font);
+    if (g_open) {
+        draw_menu_overlay();
+    } else {
+        draw_pill();
+    }
+    if (active_font) ImGui::PopFont();
+    ImGui::Render();
+    ImDrawData *dd = ImGui::GetDrawData();
+    if (!dd || !dd->Valid || dd->CmdListsCount <= 0 || dd->TotalVtxCount <= 0 || dd->TotalIdxCount <= 0) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+
+    uint32_t need_vtx = (uint32_t)dd->TotalVtxCount;
+    uint32_t need_idx = (uint32_t)dd->TotalIdxCount;
+    uint32_t need_cmds = 0;
+    for (int n = 0; n < dd->CmdListsCount; ++n) {
+        need_cmds += (uint32_t)dd->CmdLists[n]->CmdBuffer.Size;
+    }
+    if (need_vtx > g_flat_vtx_cap) {
+        g_flat_vtx_cap = need_vtx + 4096u;
+        g_flat_vtx = (OgdImVert *)realloc(g_flat_vtx, (size_t)g_flat_vtx_cap * sizeof(OgdImVert));
+    }
+    if (need_idx > g_flat_idx_cap) {
+        g_flat_idx_cap = need_idx + 8192u;
+        g_flat_idx = (uint16_t *)realloc(g_flat_idx, (size_t)g_flat_idx_cap * sizeof(uint16_t));
+    }
+    if (need_cmds > g_flat_cmd_cap) {
+        g_flat_cmd_cap = need_cmds + 128u;
+        g_flat_cmds = (OgdImCmd *)realloc(g_flat_cmds, (size_t)g_flat_cmd_cap * sizeof(OgdImCmd));
+    }
+    if (!g_flat_vtx || !g_flat_idx || !g_flat_cmds) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+
+    uint32_t vtx_off = 0;
+    uint32_t idx_off = 0;
+    uint32_t cmd_cnt = 0;
+    for (int n = 0; n < dd->CmdListsCount; ++n) {
+        const ImDrawList *dl = dd->CmdLists[n];
+        memcpy(g_flat_vtx + vtx_off, dl->VtxBuffer.Data, (size_t)dl->VtxBuffer.Size * sizeof(OgdImVert));
+        memcpy(g_flat_idx + idx_off, dl->IdxBuffer.Data, (size_t)dl->IdxBuffer.Size * sizeof(uint16_t));
+        for (int ci = 0; ci < dl->CmdBuffer.Size; ++ci) {
+            const ImDrawCmd &pcmd = dl->CmdBuffer[ci];
+            if (pcmd.UserCallback || pcmd.ElemCount == 0) continue;
+            OgdImCmd &c = g_flat_cmds[cmd_cnt++];
+            c.elem_count = pcmd.ElemCount;
+            c.idx_offset = idx_off + pcmd.IdxOffset;
+            c.vtx_offset = (int32_t)vtx_off + (int32_t)pcmd.VtxOffset;
+            c.clip_x = pcmd.ClipRect.x;
+            c.clip_y = pcmd.ClipRect.y;
+            c.clip_z = pcmd.ClipRect.z;
+            c.clip_w = pcmd.ClipRect.w;
+        }
+        vtx_off += (uint32_t)dl->VtxBuffer.Size;
+        idx_off += (uint32_t)dl->IdxBuffer.Size;
+    }
+
+    out_frame->vtx = g_flat_vtx;
+    out_frame->vtx_count = vtx_off;
+    out_frame->idx = g_flat_idx;
+    out_frame->idx_count = idx_off;
+    out_frame->cmds = g_flat_cmds;
+    out_frame->cmd_count = cmd_cnt;
+    out_frame->disp_pos_x = dd->DisplayPos.x;
+    out_frame->disp_pos_y = dd->DisplayPos.y;
+    out_frame->disp_size_x = dd->DisplaySize.x;
+    out_frame->disp_size_y = dd->DisplaySize.y;
+
+    pthread_mutex_unlock(&g_lock);
+    return cmd_cnt > 0 ? 1 : 0;
+}
+
+}  // extern "C"

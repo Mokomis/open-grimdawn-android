@@ -1,0 +1,53 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.opengrimdawn.android"
+    android:installLocation="preferExternal"
+    android:versionCode="2"
+    android:versionName="1.0.0">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-feature android:name="android.hardware.vulkan.level" android:version="1" android:required="true" />
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@style/OpenGrimDawnTheme"
+        android:isGame="true"
+        android:appCategory="game"
+        android:hasCode="true"
+        android:allowBackup="false"
+        android:extractNativeLibs="false">
+        <activity
+            android:name="org.opengrimdawn.android.OgdSetupActivity"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|layoutDirection|locale">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="org.opengrimdawn.android.OgdActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|layoutDirection|locale">
+            <meta-data android:name="android.app.lib_name" android:value="grimdawn" />
+        </activity>
+        <activity
+            android:name="org.opengrimdawn.android.OgdCrashReportActivity"
+            android:exported="false"
+            android:label="Open Grim Dawn Crash Report"
+            android:screenOrientation="landscape"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|layoutDirection|locale" />
+        <provider
+            android:name="org.opengrimdawn.android.OgdCrashReportProvider"
+            android:authorities="org.opengrimdawn.android.crashreports"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>
