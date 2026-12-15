@@ -35,6 +35,9 @@ Android compatibility runtime and native Vulkan renderer for **Grim Dawn**, buil
 Open Grim Dawn has been developed and extensively verified live on:
 - **AYN Odin 3 Portal** — Qualcomm Snapdragon 8 Elite / Adreno 830 (`1920×1080` 120 Hz OLED, Android 15 / API 35, Vulkan 1.3)
 
+![Gameplay on AYN Odin 3 Portal](docs/screenshots/gameplay_crucible.png)
+*In-game Crucible session running on AYN Odin 3 Portal with OLED grading, crisp Atkinson Hyperlegible font, and top-left `Menu [L3+R3]` pill.*
+
 ### Minimum & Recommended Requirements
 
 | Tier | Specification |
@@ -85,6 +88,9 @@ Open Grim Dawn keeps **everything inside one single app-owned directory** (`Andr
 4. Tap **Import PC Folder (Steam / GOG / DLC)** and select your Grim Dawn folder (or a standalone expansion / `Crucible/` folder). The installer automatically copies game archives, DLCs, and mods, and **rebases the 6 required 32-bit binaries into `rebased/` on-device** — no PC helper script needed.
 5. **Save Backup & Restore:** Because Android deletes `Android/data/...` folders when an app is uninstalled, use **Export Saves (Backup)** in the Setup screen to back up your `save/` folder to `OpenGrimDawn-Saves/` anywhere on your phone or SD card, and **Import Saves (Restore)** whenever reinstalling or migrating between Internal Storage and SD Card.
 
+![Setup & DLC Installer](docs/screenshots/setup_installer.png)
+*Setup screen showing Internal Storage / SD Card selector, expansion & Crucible tier checklist, one-tap Save Backup/Restore, and Crash Report access.*
+
 ---
 
 ## The In-Game Features Menu (`L3 + R3`)
@@ -101,6 +107,9 @@ The menu works seamlessly with **controller navigation (Left Stick / D-Pad / `A`
 | **Camera & Input** | **Camera & Dash Smoothing** (`Off`, `Standard`, `Extra Smooth`), **Virtual Mouse Mode (`R3`)** toggle, and an in-game **Controller Shortcuts** cheat sheet |
 | **Audio** | Real-time sliders for **Dialogue Boost** (`1.0×` – `3.0×`), **Ambient Ducking Floor** (`15%` – `100%`), and **3D Distance Rolloff** (`0.5×` – `2.5×`) |
 | **System & DLC** | Live **GPU / Frame Rate / Draws-per-Frame / Texture Mode / Swapchain** telemetry, installed status for Base Game, all 4 Crucible tiers (`Base + AoM + FG + FoA`), and expansions (`gdx1–gdx3`), plus shortcuts to **Manage / Install Files**, **Crash / Diagnostic Report**, and **Save `scaling.ini`** |
+
+![In-Game Dear ImGui Settings Overlay](docs/screenshots/imgui_settings.png)
+*Dear ImGui overlay (`L3 + R3`) showing Performance Presets, UI Font switcher, Upscalers, 3D Render Scale, OLED Grading, and Present Mode controls.*
 
 ---
 
@@ -170,6 +179,9 @@ To make reporting Mali or device-specific crashes effortless, Open Grim Dawn inc
    - **Contains zero game archives, zero PE binaries, and zero character saves.**
 4. **One-Tap Submission:** Tap **Create & Share Report (.zip)** to export/share the ZIP, then tap **Open GitHub Issue** to launch [GitHub Issues](https://github.com/Mokomis/open-grimdawn-android/issues/new) pre-filled with your device/GPU summary and instructions to drag-and-drop `open-grimdawn-crash-report.zip`.
 
+![Automated Crash & Diagnostic Report Screen](docs/screenshots/crash_report.png)
+*Post-crash diagnostic screen capturing device/SoC, Vulkan GPU capabilities, `scaling.ini`, and Android exit reasons with 1-tap ZIP sharing and GitHub Issue filing.*
+
 ---
 
 ## LAN Multiplayer & Non-Local Play
@@ -179,6 +191,9 @@ Open Grim Dawn includes a native POSIX Winsock (`ws2_32` / `wsock32` / `iphlpapi
 - **How It Works:** On the same Wi-Fi / local network, **Multiplayer → Host (LAN)** opens real UDP sockets on your Android LAN IP (`getifaddrs`), and another device running Open Grim Dawn on the same network can **join via the LAN browser or Direct IP connect**.
 - **Important Limitation — No Internet Steam Server List:** Because there is no Steam client on Android, public Steam matchmaking lobbies will not populate.
 - **Playing Over the Internet (Non-Local LAN Play):** To play with friends outside your home Wi-Fi, connect all devices onto the same virtual LAN subnet using a third-party mesh VPN / virtual LAN app (such as **ZeroTier**, **Tailscale**, or a **WireGuard** peer network), then host in LAN mode and join using the host's virtual LAN IP via **Direct IP** / LAN discovery. *(Ensure your router/VPN doesn't isolate peers or block UDP ports.)*
+
+![LAN Multiplayer Host Screen](docs/screenshots/lan_multiplayer.png)
+*Hosting a LAN multiplayer session on Android via the native POSIX Winsock bridge.*
 
 ---
 
