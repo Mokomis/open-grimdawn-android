@@ -26,7 +26,7 @@ Android compatibility runtime and native Vulkan renderer for **Grim Dawn**, buil
 - [Controls Quick Reference](#controls-quick-reference)
 - [Troubleshooting & Known Limitations](#troubleshooting--known-limitations)
 - [Building & Signing from Source](#building--signing-from-source)
-- [Third-Party Libraries & Font Credits](#third-party-libraries--font-credits)
+- [Contributing Partners, Libraries & Font Credits](#contributing-partners-libraries--font-credits)
 - [Technical Deep Dive: Engine & Translation Architecture](#technical-deep-dive-engine--translation-architecture)
 - [License & Architecture](#license--architecture)
 
@@ -261,7 +261,12 @@ python3 tools/build_apk.py \
 
 ---
 
-## Third-Party Libraries & Font Credits
+## Contributing Partners, Libraries & Font Credits
+
+### Contributing Partner
+- **Google Neon AI** — Contributing engineering partner used throughout development of the static x86-to-ARM64 translation workflow, native Vulkan renderer, Android host runtime, and tooling.
+
+### Third-Party Libraries & Fonts
 
 - **[Dear ImGui](https://github.com/ocornut/imgui)** (MIT License) — In-game settings overlay UI
 - **[Lua 5.1.5](https://www.lua.org/)** (MIT License) — Embedded scripting runtime bridge
