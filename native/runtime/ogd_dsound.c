@@ -135,6 +135,7 @@ static double db_to_gain(int32_t mb)
 static int g_dialogue_boost_pct = 240;
 static int g_duck_floor_pct = 30;
 static int g_rolloff_scale_pct = 100;
+static int g_sound_profile = 1; /* 0=Original, 1=Handheld Speakers, 2=Headphones/IEM, 3=Night Mode */
 
 float ogd_audio_get_dialogue_boost(void) {
     return (float)__atomic_load_n(&g_dialogue_boost_pct, __ATOMIC_RELAXED) * 0.01f;
@@ -162,6 +163,144 @@ void ogd_audio_set_rolloff_scale(float v) {
     if (p < 25) p = 25;
     if (p > 250) p = 250;
     __atomic_store_n(&g_rolloff_scale_pct, p, __ATOMIC_RELAXED);
+}
+int ogd_audio_get_sound_profile(void) {
+    return __atomic_load_n(&g_sound_profile, __ATOMIC_RELAXED);
+}
+void ogd_audio_set_sound_profile(int profile) {
+    if (profile < 0) profile = 0;
+    if (profile > 3) profile = 3;
+    __atomic_store_n(&g_sound_profile, profile, __ATOMIC_RELAXED);
+}
+
+typedef struct {
+    double b0, b1, b2, a1, a2;
+    double z1[2], z2[2];
+} DsBiquad;
+
+typedef struct {
+    int profile;
+    DsBiquad eq[3];
+    double width;
+    double comp_thresh;
+    double comp_ratio;
+    double makeup;
+    double env;
+    double atk_coeff;
+    double rel_coeff;
+} DsMasterDsp;
+
+static DsMasterDsp g_master_dsp = { .profile = -1 };
+
+static void biquad_set(DsBiquad *f, double b0, double b1, double b2, double a0, double a1, double a2)
+{
+    double inv_a0 = 1.0 / a0;
+    f->b0 = b0 * inv_a0;
+    f->b1 = b1 * inv_a0;
+    f->b2 = b2 * inv_a0;
+    f->a1 = a1 * inv_a0;
+    f->a2 = a2 * inv_a0;
+    f->z1[0] = f->z1[1] = 0.0;
+    f->z2[0] = f->z2[1] = 0.0;
+}
+
+static void biquad_bypass(DsBiquad *f)
+{
+    biquad_set(f, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+}
+
+static void biquad_hpf(DsBiquad *f, double freq, double q)
+{
+    double w0 = 6.28318530717958647692 * freq / (double)DS_MIX_RATE;
+    double c = cos(w0), s = sin(w0), alpha = s / (2.0 * q);
+    biquad_set(f, (1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5, 1.0 + alpha, -2.0 * c, 1.0 - alpha);
+}
+
+static void biquad_peak(DsBiquad *f, double freq, double db, double q)
+{
+    double A = pow(10.0, db / 40.0);
+    double w0 = 6.28318530717958647692 * freq / (double)DS_MIX_RATE;
+    double c = cos(w0), s = sin(w0), alpha = s / (2.0 * q);
+    biquad_set(f, 1.0 + alpha * A, -2.0 * c, 1.0 - alpha * A, 1.0 + alpha / A, -2.0 * c, 1.0 - alpha / A);
+}
+
+static void biquad_shelf(DsBiquad *f, double freq, double db, int is_high)
+{
+    double A = pow(10.0, db / 40.0);
+    double w0 = 6.28318530717958647692 * freq / (double)DS_MIX_RATE;
+    double c = cos(w0), s = sin(w0);
+    double k = 2.0 * sqrt(A) * (s * 0.70710678118654752440);
+    if (!is_high) {
+        biquad_set(f, A * ((A + 1.0) - (A - 1.0) * c + k),
+                      2.0 * A * ((A - 1.0) - (A + 1.0) * c),
+                      A * ((A + 1.0) - (A - 1.0) * c - k),
+                      (A + 1.0) + (A - 1.0) * c + k,
+                      -2.0 * ((A - 1.0) + (A + 1.0) * c),
+                      (A + 1.0) + (A - 1.0) * c - k);
+    } else {
+        biquad_set(f, A * ((A + 1.0) + (A - 1.0) * c + k),
+                      -2.0 * A * ((A - 1.0) + (A + 1.0) * c),
+                      A * ((A + 1.0) + (A - 1.0) * c - k),
+                      (A + 1.0) - (A - 1.0) * c + k,
+                      2.0 * ((A - 1.0) - (A + 1.0) * c),
+                      (A + 1.0) - (A - 1.0) * c - k);
+    }
+}
+
+static inline double biquad_step(DsBiquad *f, int ch, double x)
+{
+    double y = f->b0 * x + f->z1[ch];
+    double z1 = f->b1 * x - f->a1 * y + f->z2[ch];
+    double z2 = f->b2 * x - f->a2 * y;
+    f->z1[ch] = (fabs(z1) < 1e-18) ? 0.0 : z1;
+    f->z2[ch] = (fabs(z2) < 1e-18) ? 0.0 : z2;
+    return y;
+}
+
+static void ds_configure_profile(int profile)
+{
+    DsMasterDsp *d = &g_master_dsp;
+    d->profile = profile;
+    d->env = 0.0;
+    d->atk_coeff = exp(-1.0 / (0.005 * (double)DS_MIX_RATE));
+    d->rel_coeff = exp(-1.0 / (0.180 * (double)DS_MIX_RATE));
+    if (profile == 1) {
+        /* Handheld Speakers (Odin 3 / Built-In): clean sub-rolloff, upper-bass punch, voice presence */
+        biquad_hpf(&d->eq[0], 95.0, 0.707);
+        biquad_peak(&d->eq[1], 165.0, 3.5, 0.9);
+        biquad_peak(&d->eq[2], 3000.0, 2.5, 1.0);
+        d->width = 1.20;
+        d->comp_thresh = 0.35;
+        d->comp_ratio = 2.0;
+        d->makeup = 1.12;
+    } else if (profile == 2) {
+        /* Headphones / IEM (Wide Spatial): deep sub-bass, subtle presence, airy highs, open dynamics */
+        biquad_shelf(&d->eq[0], 80.0, 2.0, 0);
+        biquad_peak(&d->eq[1], 2800.0, 1.0, 0.9);
+        biquad_shelf(&d->eq[2], 9000.0, 1.5, 1);
+        d->width = 1.05;
+        d->comp_thresh = 0.0;
+        d->comp_ratio = 1.0;
+        d->makeup = 1.0;
+    } else if (profile == 3) {
+        /* Night Mode: tame explosions & sub-rumble, strong compression, boosted dialogue clarity */
+        biquad_hpf(&d->eq[0], 75.0, 0.707);
+        biquad_peak(&d->eq[1], 2600.0, 3.0, 0.9);
+        biquad_shelf(&d->eq[2], 8500.0, -1.5, 1);
+        d->width = 1.00;
+        d->comp_thresh = 0.18;
+        d->comp_ratio = 4.5;
+        d->makeup = 1.45;
+    } else {
+        biquad_bypass(&d->eq[0]);
+        biquad_bypass(&d->eq[1]);
+        biquad_bypass(&d->eq[2]);
+        d->width = 1.00;
+        d->comp_thresh = 0.0;
+        d->comp_ratio = 1.0;
+        d->makeup = 1.0;
+    }
+    rt_log("OGD_AUDIO: sound_profile=%d", profile);
 }
 
 static int is_2d_dialogue(const DsBuffer *s)
@@ -197,6 +336,9 @@ void ogd_dsound_mix(int16_t *out, uint32_t frames)
         memset(accum, 0, (size_t)chunk * 2u * sizeof(int32_t));
 
         pthread_mutex_lock(&g_ds_lock);
+        int sound_prof = ogd_audio_get_sound_profile();
+        if (sound_prof != g_master_dsp.profile) ds_configure_profile(sound_prof);
+        double pan_strength = (sound_prof == 2) ? 0.90 : 0.75;
         int dialogue_active = 0;
         for (int b = 0; b < DS_MAX_BUFFERS; b++) {
             const DsBuffer *s = &g_bufs[b];
@@ -265,7 +407,7 @@ void ogd_dsound_mix(int16_t *out, uint32_t frames)
                     double dot = (rx * g_listener.right[0] + ry * g_listener.right[1] + rz * g_listener.right[2]) / dist;
                     if (dot > 1.0) dot = 1.0;
                     if (dot < -1.0) dot = -1.0;
-                    double pan = dot * 0.75;
+                    double pan = dot * pan_strength;
                     pan_l = (pan > 0.0) ? sqrt(1.0 - pan) : 1.0;
                     pan_r = (pan < 0.0) ? sqrt(1.0 + pan) : 1.0;
                 }
@@ -333,14 +475,42 @@ void ogd_dsound_mix(int16_t *out, uint32_t frames)
         pthread_mutex_unlock(&g_ds_lock);
 
         int16_t *dst = out + done * 2u;
-        for (uint32_t i = 0; i < chunk * 2u; i++) {
-            double v = (double)accum[i];
-            if (v > 24576.0) v = 24576.0 + 8191.0 * tanh((v - 24576.0) / 8191.0);
-            else if (v < -24576.0) v = -24576.0 + 8191.0 * tanh((v + 24576.0) / 8191.0);
-            int32_t iv = (int32_t)v;
-            if (iv > 32767) iv = 32767;
-            else if (iv < -32768) iv = -32768;
-            dst[i] = (int16_t)iv;
+        DsMasterDsp *dsp = &g_master_dsp;
+        for (uint32_t f = 0; f < chunk; f++) {
+            double l = (double)accum[f * 2u + 0u] / 32768.0;
+            double r = (double)accum[f * 2u + 1u] / 32768.0;
+            if (dsp->profile > 0) {
+                for (int b = 0; b < 3; b++) {
+                    l = biquad_step(&dsp->eq[b], 0, l);
+                    r = biquad_step(&dsp->eq[b], 1, r);
+                }
+                double mid = 0.5 * (l + r);
+                double side = 0.5 * (l - r) * dsp->width;
+                l = mid + side;
+                r = mid - side;
+                if (dsp->comp_thresh > 0.0) {
+                    double pk = fabs(l) > fabs(r) ? fabs(l) : fabs(r);
+                    double c = (pk > dsp->env) ? dsp->atk_coeff : dsp->rel_coeff;
+                    dsp->env = c * dsp->env + (1.0 - c) * pk;
+                    double gr = 1.0;
+                    if (dsp->env > dsp->comp_thresh) {
+                        gr = pow(dsp->env / dsp->comp_thresh, (1.0 / dsp->comp_ratio) - 1.0);
+                    }
+                    double g_total = gr * dsp->makeup;
+                    l *= g_total;
+                    r *= g_total;
+                }
+            }
+            double ch_v[2] = { l * 32768.0, r * 32768.0 };
+            for (int ch = 0; ch < 2; ch++) {
+                double v = ch_v[ch];
+                if (v > 24576.0) v = 24576.0 + 8191.0 * tanh((v - 24576.0) / 8191.0);
+                else if (v < -24576.0) v = -24576.0 + 8191.0 * tanh((v + 24576.0) / 8191.0);
+                int32_t iv = (int32_t)v;
+                if (iv > 32767) iv = 32767;
+                else if (iv < -32768) iv = -32768;
+                dst[f * 2u + (uint32_t)ch] = (int16_t)iv;
+            }
         }
         done += chunk;
     }

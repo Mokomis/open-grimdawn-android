@@ -30,6 +30,8 @@ float ogd_audio_get_duck_floor(void) __attribute__((weak));
 void  ogd_audio_set_duck_floor(float v) __attribute__((weak));
 float ogd_audio_get_rolloff_scale(void) __attribute__((weak));
 void  ogd_audio_set_rolloff_scale(float v) __attribute__((weak));
+int   ogd_audio_get_sound_profile(void) __attribute__((weak));
+void  ogd_audio_set_sound_profile(int v) __attribute__((weak));
 }
 
 namespace {
@@ -69,6 +71,7 @@ struct MenuSettings {
     float dialogue_boost = 2.4f;
     float duck_floor = 0.30f;
     float rolloff_scale = 1.0f;
+    int sound_profile = 1;  /* 0=original, 1=handheld, 2=headphones, 3=night */
 };
 
 struct Telemetry {
@@ -215,6 +218,10 @@ void load_settings_from_ini() {
                 cfg.duck_floor = strtof(v, nullptr);
             } else if (!strcasecmp(k, "audio_rolloff")) {
                 cfg.rolloff_scale = strtof(v, nullptr);
+            } else if (!strcasecmp(k, "sound_profile")) {
+                cfg.sound_profile = atoi(v);
+                if (cfg.sound_profile < 0) cfg.sound_profile = 0;
+                if (cfg.sound_profile > 3) cfg.sound_profile = 3;
             }
         }
         fclose(f);
@@ -256,6 +263,7 @@ void save_settings_to_ini() {
         fprintf(f, "dialogue_boost = %.2f\n", g_cfg.dialogue_boost);
         fprintf(f, "duck_floor = %.2f\n", g_cfg.duck_floor);
         fprintf(f, "audio_rolloff = %.2f\n", g_cfg.rolloff_scale);
+        fprintf(f, "sound_profile = %d\n", g_cfg.sound_profile);
         fclose(f);
         if (f) rename(tmp, path);
     }
@@ -267,6 +275,7 @@ void apply_audio_knobs() {
     if (ogd_audio_set_dialogue_boost) ogd_audio_set_dialogue_boost(g_cfg.dialogue_boost);
     if (ogd_audio_set_duck_floor) ogd_audio_set_duck_floor(g_cfg.duck_floor);
     if (ogd_audio_set_rolloff_scale) ogd_audio_set_rolloff_scale(g_cfg.rolloff_scale);
+    if (ogd_audio_set_sound_profile) ogd_audio_set_sound_profile(g_cfg.sound_profile);
 }
 
 void apply_grimdawn_theme() {
@@ -481,6 +490,9 @@ void draw_graphics_tab() {
         g_cfg.scale_3d = 2;
         g_cfg.dynamic_res = 1;
         g_cfg.oled_mode = 0;
+        g_cfg.af_mode = 0;
+        g_cfg.cas_sharpness = 0.0f;
+        g_cfg.shadow_2x = 0;
         g_cfg.fps_cap = 30;
         g_cfg.present_mode = 0;
         g_cfg.sw_bc_half_res = 1;
@@ -492,6 +504,9 @@ void draw_graphics_tab() {
         g_cfg.scale_3d = 1;
         g_cfg.dynamic_res = 1;
         g_cfg.oled_mode = 0;
+        g_cfg.af_mode = 1;
+        g_cfg.cas_sharpness = 0.25f;
+        g_cfg.shadow_2x = 0;
         g_cfg.fps_cap = 60;
         g_cfg.present_mode = 0;
         g_cfg.sw_bc_half_res = 0;
@@ -503,6 +518,9 @@ void draw_graphics_tab() {
         g_cfg.scale_3d = 0;
         g_cfg.dynamic_res = 0;
         g_cfg.oled_mode = 1;
+        g_cfg.af_mode = 2;
+        g_cfg.cas_sharpness = 0.35f;
+        g_cfg.shadow_2x = 1;
         g_cfg.fps_cap = 0;
         g_cfg.present_mode = 0;
         g_cfg.sw_bc_half_res = 0;
@@ -643,6 +661,18 @@ void draw_audio_tab() {
     bool audio_changed = false;
     bool save_needed = false;
 
+    static const char *const kSoundProfiles[] = {
+        "Original (Flat)",
+        "Handheld Speakers (Odin 3)",
+        "Headphones / IEM (Wide Spatial)",
+        "Night Mode (Low-Volume Clarity)"
+    };
+    ImGui::SetNextItemWidth(520.0f);
+    if (ImGui::Combo("Sound Profile", &g_cfg.sound_profile, kSoundProfiles, 4)) {
+        audio_changed = true;
+        save_needed = true;
+    }
+
     ImGui::SetNextItemWidth(380.0f);
     if (ImGui::SliderFloat("NPC Dialogue Boost", &g_cfg.dialogue_boost, 1.0f, 3.5f, "%.2fx")) {
         audio_changed = true;
@@ -665,6 +695,7 @@ void draw_audio_tab() {
 
     ImGui::Spacing();
     if (ImGui::Button("Reset Audio Defaults")) {
+        g_cfg.sound_profile = 1;
         g_cfg.dialogue_boost = 2.4f;
         g_cfg.duck_floor = 0.30f;
         g_cfg.rolloff_scale = 1.0f;

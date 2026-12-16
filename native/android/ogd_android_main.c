@@ -900,6 +900,9 @@ __attribute__((visibility("hidden"))) void ogd_scaling_init_defaults_for_gpu(con
             fprintf(f, "3d_scale = 0\n");
             fprintf(f, "dynamic_res = 0\n");
             fprintf(f, "oled_mode = 1\n");
+            fprintf(f, "af_mode = 2\n");
+            fprintf(f, "cas_sharpness = 0.35\n");
+            fprintf(f, "shadow_2x = 1\n");
             fprintf(f, "fps_cap = 0\n");
         } else {
             fprintf(f, "# OpenGrimDawn Android configuration (auto: balanced)\n");
@@ -907,6 +910,9 @@ __attribute__((visibility("hidden"))) void ogd_scaling_init_defaults_for_gpu(con
             fprintf(f, "3d_scale = 1\n");
             fprintf(f, "dynamic_res = 1\n");
             fprintf(f, "oled_mode = 0\n");
+            fprintf(f, "af_mode = 1\n");
+            fprintf(f, "cas_sharpness = 0.25\n");
+            fprintf(f, "shadow_2x = 0\n");
             fprintf(f, "fps_cap = 60\n");
         }
         fprintf(f, "camera_smooth = 1\n");
