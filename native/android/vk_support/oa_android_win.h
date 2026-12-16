@@ -33,7 +33,25 @@ static inline BOOL QueryPerformanceFrequency(LARGE_INTEGER*p){p->QuadPart=100000
 static inline DWORD GetTickCount(void){return oa_clock_ns()/1000000;}
 static inline void*_aligned_malloc(size_t n,size_t a){void*p=NULL;return posix_memalign(&p,a,n)?NULL:p;}
 #define _aligned_free free
-static inline HMODULE LoadLibraryA(const char*n){return !strcmp(n,"vulkan-1.dll")?dlopen("libvulkan.so",RTLD_NOW|RTLD_LOCAL):NULL;}
+static inline HMODULE LoadLibraryA(const char*n){
+    if(strcmp(n,"vulkan-1.dll"))return NULL;
+#ifdef __APPLE__
+    static const char*const cands[]={
+        "@executable_path/../Frameworks/libMoltenVK.dylib",
+        "/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib",
+        "/usr/local/lib/libMoltenVK.dylib",
+        "libMoltenVK.dylib",
+        "libvulkan.1.dylib"
+    };
+    for(size_t i=0;i<sizeof(cands)/sizeof(cands[0]);++i){
+        void*h=dlopen(cands[i],RTLD_NOW|RTLD_LOCAL);
+        if(h)return h;
+    }
+    return NULL;
+#else
+    return dlopen("libvulkan.so",RTLD_NOW|RTLD_LOCAL);
+#endif
+}
 #define GetProcAddress dlsym
 static inline DWORD GetFileAttributesA(const char*p){struct stat s;return stat(p,&s)?INVALID_FILE_ATTRIBUTES:S_ISDIR(s.st_mode)?16:0;}
 static inline int IsEqualGUID(const GUID*a,const GUID*b){return !memcmp(a,b,sizeof(*a));}

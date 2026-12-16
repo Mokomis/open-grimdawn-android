@@ -6,7 +6,9 @@
 #include "oa_android_win.h"
 #include "rt.h"
 #include <android/native_window.h>
+#ifndef __APPLE__
 #include <malloc.h>
+#endif
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -17,7 +19,11 @@
 #include <string.h>
 #include <time.h>
 #define VK_NO_PROTOTYPES
+#ifdef __APPLE__
+#define VK_USE_PLATFORM_METAL_EXT
+#else
 #define VK_USE_PLATFORM_ANDROID_KHR
+#endif
 #include <vulkan/vulkan.h>
 #include "oa_present_lifecycle.h"
 #include "oa_dynamic_resolution.h"

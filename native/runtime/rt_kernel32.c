@@ -142,7 +142,10 @@ typedef struct {
     uint32_t depth;
 } CsSlot;
 
-static CsSlot cs_slots[16384];
+#define CS_MAX_SLOTS 65536u
+static CsSlot cs_slots[CS_MAX_SLOTS];
+static uint32_t cs_free_q[CS_MAX_SLOTS];
+static uint32_t cs_free_head, cs_free_tail, cs_free_count;
 static uint32_t cs_count;
 static HostMutex *cs_global;
 
@@ -154,8 +157,17 @@ static inline CsSlot *cs_slot_get(uint32_t cs)
     host_lock(cs_global);
     idx = lds32(cs + 16) - 0xC5000000u;
     if (!(idx < cs_count)) {
-        if (cs_count >= 16384) rt_fatal("CRITICAL_SECTION slot table full");
-        idx = cs_count++;
+        if (cs_free_count > 0u) {
+            idx = cs_free_q[cs_free_head];
+            cs_free_head = (cs_free_head + 1u) & (CS_MAX_SLOTS - 1u);
+            cs_free_count--;
+        } else {
+            if (cs_count >= CS_MAX_SLOTS) rt_fatal("CRITICAL_SECTION slot table full");
+            idx = cs_count++;
+        }
+        cs_slots[idx].state = 0;
+        cs_slots[idx].owner = 0;
+        cs_slots[idx].depth = 0;
         sts32(cs + 16, 0xC5000000u + idx);
     }
     host_unlock(cs_global);
@@ -171,7 +183,26 @@ static void k_InitializeCriticalSection(X86Ctx *ctx)
 }
 
 static void k_InitializeCriticalSectionAndSpinCount(X86Ctx *ctx) { k_InitializeCriticalSection(ctx); RET(1); }
-static void k_DeleteCriticalSection(X86Ctx *ctx) { (void)ctx; }
+static void k_DeleteCriticalSection(X86Ctx *ctx)
+{
+    uint32_t cs = ARG(0);
+    if (!cs) return;
+    if ((lds32(cs + 16) - 0xC5000000u) >= CS_MAX_SLOTS) return;
+    if (!cs_global) cs_global = host_mutex_new();
+    host_lock(cs_global);
+    uint32_t idx = lds32(cs + 16) - 0xC5000000u;
+    if (idx < cs_count) {
+        sts32(cs + 16, 0);
+        if (__atomic_load_n(&cs_slots[idx].state, __ATOMIC_ACQUIRE) == 0u && cs_free_count < CS_MAX_SLOTS) {
+            cs_slots[idx].owner = 0;
+            cs_slots[idx].depth = 0;
+            cs_free_q[cs_free_tail] = idx;
+            cs_free_tail = (cs_free_tail + 1u) & (CS_MAX_SLOTS - 1u);
+            cs_free_count++;
+        }
+    }
+    host_unlock(cs_global);
+}
 
 static void k_EnterCriticalSection(X86Ctx *ctx)
 {

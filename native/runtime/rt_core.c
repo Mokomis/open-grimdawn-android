@@ -7,6 +7,7 @@ extern int oa_diagnostics_enabled;
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <time.h>
 #ifdef __ANDROID__
 #include <android/log.h>
 #include <signal.h>
@@ -236,13 +237,53 @@ uint32_t rt_vm_region_size(uint32_t addr, uint32_t *base, int *committed)
 /* ------------------------------------------------------------------ guest heap
    Size classes: multiples of 16 up to 1 KB, then powers of two up to 64 KB, carved from 1 MB
    arenas. Larger blocks get their own VM region. Every block has an 8-byte header
-   {size, class}; free blocks of a class form a singly linked list through guest memory. */
+   {size, tag|class}; free blocks are tracked host-side in FIFO ring queues per class so guest
+   use-after-free writes cannot corrupt allocator metadata, and header tags catch double-frees. */
 
-#define HEAP_SMALL_MAX 1024u
-#define HEAP_MAX_CLASS 64u + 7u /* 64 classes of 16 bytes, then 2K..64K */
-static uint32_t heap_free_list[HEAP_MAX_CLASS + 1];
+#define HEAP_SMALL_MAX   1024u
+#define HEAP_MAX_CLASS   (64u + 7u) /* 64 classes of 16 bytes, then 2K..64K */
+#define HEAP_TAG_MASK    0xFFFF0000u
+#define HEAP_TAG_LIVE    0x484C0000u /* 'HL' */
+#define HEAP_TAG_FREE    0x48460000u /* 'HF' */
+#define HEAP_CLASS_MASK  0x0000FFFFu
+#define HEAP_CLASS_LARGE 0x00FFu
+
+typedef struct {
+    uint32_t *items;
+    uint32_t head, tail, count, cap;
+} HeapFreeQueue;
+
+static HeapFreeQueue heap_free_q[HEAP_MAX_CLASS + 1];
 static uint32_t arena_cur, arena_end;
+static uint32_t heap_warn_count;
 static HostMutex *heap_lock;
+
+static void heap_q_push(HeapFreeQueue *q, uint32_t p)
+{
+    if (q->count == q->cap) {
+        uint32_t new_cap = q->cap ? q->cap * 2u : 256u;
+        uint32_t *new_items = (uint32_t *)malloc((size_t)new_cap * sizeof(uint32_t));
+        if (!new_items) return;
+        for (uint32_t i = 0; i < q->count; i++)
+            new_items[i] = q->items[(q->head + i) & (q->cap - 1u)];
+        free(q->items);
+        q->items = new_items;
+        q->head = 0;
+        q->tail = q->count;
+        q->cap = new_cap;
+    }
+    q->items[q->tail] = p;
+    q->tail = (q->tail + 1u) & (q->cap - 1u);
+    q->count++;
+}
+
+static uint32_t heap_q_pop(HeapFreeQueue *q)
+{
+    uint32_t p = q->items[q->head];
+    q->head = (q->head + 1u) & (q->cap - 1u);
+    q->count--;
+    return p;
+}
 
 static uint32_t heap_class(uint32_t size, uint32_t *csize)
 {
@@ -263,26 +304,27 @@ uint32_t rt_heap_alloc(uint32_t size, int zero)
     if (!heap_lock) heap_lock = host_mutex_new();
     uint32_t p;
     if (size > 65536u) {
-        uint32_t total = size + 16;
+        if (size > 0xFFFFFFFFu - 16u) return 0;
+        uint32_t total = size + 16u;
         uint32_t r = rt_vm_reserve(0, total);
         if (!r || !rt_vm_commit(r, total)) return 0;
         st32(r + 8, size);
-        st32(r + 12, 0xFFu);
+        st32(r + 12, HEAP_TAG_LIVE | HEAP_CLASS_LARGE);
         p = r + 16;
         if (zero) memset(rt_ptr(p), 0, size); /* fresh pages are zero already; kept for clarity */
         return p;
     }
     uint32_t csize, c = heap_class(size, &csize);
     host_lock(heap_lock);
-    if (heap_free_list[c]) {
-        uint32_t b = heap_free_list[c];
-        heap_free_list[c] = ld32(b);
-        host_unlock(heap_lock);
+    if (heap_free_q[c].count > 0) {
+        uint32_t b = heap_q_pop(&heap_free_q[c]);
         st32(b - 8, size);
+        st32(b - 4, HEAP_TAG_LIVE | c);
+        host_unlock(heap_lock);
         if (zero) memset(rt_ptr(b), 0, csize);
         return b;
     }
-    if (arena_cur + csize + 8 > arena_end) {
+    if (csize + 8u > arena_end - arena_cur) {
         uint32_t r = rt_vm_reserve(0, 0x100000);
         if (!r || !rt_vm_commit(r, 0x100000)) { host_unlock(heap_lock); return 0; }
         arena_cur = r;
@@ -292,7 +334,7 @@ uint32_t rt_heap_alloc(uint32_t size, int zero)
     arena_cur += csize + 8;
     host_unlock(heap_lock);
     st32(h, size);
-    st32(h + 4, c);
+    st32(h + 4, HEAP_TAG_LIVE | c);
     p = h + 8;
     if (zero) memset(rt_ptr(p), 0, csize);
     return p;
@@ -301,24 +343,69 @@ uint32_t rt_heap_alloc(uint32_t size, int zero)
 void rt_heap_free(uint32_t p)
 {
     if (!p) return;
-    uint32_t c = ld32(p - 4);
-    if (c == 0xFFu) { rt_vm_release(p - 16); return; }
+    if ((p & 7u) != 0 || p < 0x00100000u || !rt_vm_is_committed(p - 8u)) {
+        if (heap_warn_count++ < 16u)
+            rt_log("OGD_HEAP: ignoring invalid pointer free(%#x)", p);
+        return;
+    }
+    if (!heap_lock) heap_lock = host_mutex_new();
     host_lock(heap_lock);
-    st32(p, heap_free_list[c]);
-    heap_free_list[c] = p;
+    uint32_t tag = ld32(p - 4u);
+    if ((tag & HEAP_TAG_MASK) == HEAP_TAG_FREE) {
+        if (heap_warn_count++ < 16u)
+            rt_log("OGD_HEAP: ignoring double-free of %#x (class %u)", p, tag & HEAP_CLASS_MASK);
+        host_unlock(heap_lock);
+        return;
+    }
+    if ((tag & HEAP_TAG_MASK) != HEAP_TAG_LIVE) {
+        if (heap_warn_count++ < 16u)
+            rt_log("OGD_HEAP: ignoring invalid free of %#x (tag=%#x)", p, tag);
+        host_unlock(heap_lock);
+        return;
+    }
+    uint32_t c = tag & HEAP_CLASS_MASK;
+    if (c == HEAP_CLASS_LARGE) {
+        st32(p - 4u, HEAP_TAG_FREE | HEAP_CLASS_LARGE);
+        host_unlock(heap_lock);
+        rt_vm_release(p - 16u);
+        return;
+    }
+    if (c > HEAP_MAX_CLASS) {
+        if (heap_warn_count++ < 16u)
+            rt_log("OGD_HEAP: ignoring out-of-range class %u in free(%#x)", c, p);
+        host_unlock(heap_lock);
+        return;
+    }
+    st32(p - 4u, HEAP_TAG_FREE | c);
+    heap_q_push(&heap_free_q[c], p);
     host_unlock(heap_lock);
 }
 
-uint32_t rt_heap_size(uint32_t p) { return p ? ld32(p - 8) : 0; }
+uint32_t rt_heap_size(uint32_t p)
+{
+    if (!p || (p & 7u) != 0 || p < 0x00100000u || !rt_vm_is_committed(p - 8u)) return 0;
+    return ld32(p - 8u);
+}
 
 uint32_t rt_heap_realloc(uint32_t p, uint32_t size, int zero)
 {
     if (!p) return rt_heap_alloc(size, zero);
-    uint32_t old = rt_heap_size(p);
-    uint32_t c = ld32(p - 4), csize;
-    if (c != 0xFFu && heap_class(size, &csize) == c) {
+    if ((p & 7u) != 0 || p < 0x00100000u || !rt_vm_is_committed(p - 8u)) {
+        if (heap_warn_count++ < 16u)
+            rt_log("OGD_HEAP: ignoring invalid pointer realloc(%#x, %u)", p, size);
+        return rt_heap_alloc(size, zero);
+    }
+    uint32_t tag = ld32(p - 4u);
+    if ((tag & HEAP_TAG_MASK) != HEAP_TAG_LIVE) {
+        if (heap_warn_count++ < 16u)
+            rt_log("OGD_HEAP: realloc on non-live %#x (tag=%#x, size=%u)", p, tag, size);
+        return rt_heap_alloc(size, zero);
+    }
+    uint32_t old = ld32(p - 8u);
+    uint32_t c = tag & HEAP_CLASS_MASK, csize;
+    if (c != HEAP_CLASS_LARGE && size <= 65536u && heap_class(size, &csize) == c) {
         if (zero && size > old) memset(rt_ptr(p + old), 0, size - old);
-        st32(p - 8, size);
+        st32(p - 8u, size);
         return p;
     }
     uint32_t q = rt_heap_alloc(size, zero);
@@ -643,6 +730,7 @@ RtModule *rt_load_module(const char *path, const char *name, const X86FnEntry *f
     if (fread(file, 1, (size_t)n, f) != (size_t)n) rt_fatal("cannot read %s", path);
     fclose(f);
     uint32_t pe = *(uint32_t *)(file + 0x3C);
+    uint32_t pe_ts = *(uint32_t *)(file + pe + 8);
     uint16_t nsec = *(uint16_t *)(file + pe + 6), optsz = *(uint16_t *)(file + pe + 20);
     uint16_t chars = *(uint16_t *)(file + pe + 22);
     uint8_t *opt = file + pe + 24;
@@ -687,7 +775,28 @@ RtModule *rt_load_module(const char *path, const char *name, const X86FnEntry *f
                 }
         }
     }
-    rt_log("loaded %s at %#x (%u bytes, %u lifted functions, %u exports)", m->name, base, size, nfns, m->nexports);
+    char ts_buf[32] = "unknown";
+    {
+        time_t tt = (time_t)pe_ts;
+        struct tm tm_utc;
+        if (gmtime_r(&tt, &tm_utc)) {
+            snprintf(ts_buf, sizeof ts_buf, "%04d-%02d-%02d",
+                     tm_utc.tm_year + 1900, tm_utc.tm_mon + 1, tm_utc.tm_mday);
+        }
+    }
+    rt_log("loaded %s at %#x (%u bytes, %u lifted functions, %u exports, pe_ts=0x%08x/%s, entry=%#x)",
+           m->name, base, size, nfns, m->nexports, pe_ts, ts_buf, m->entry);
+    if (m->entry && nfns > 0) {
+        int found_entry = 0;
+        for (uint32_t i = 0; i < nfns; i++) {
+            if (fns[i].addr == m->entry) { found_entry = 1; break; }
+        }
+        if (!found_entry) {
+            rt_fatal("binary version mismatch in %s: entry %#x not in lifted table "
+                     "(pe_ts=0x%08x/%s, size=%u, exports=%u) -- requires Grim Dawn v1.3.1.1 (GOG 2026-11-13)",
+                     m->name, m->entry, pe_ts, ts_buf, size, m->nexports);
+        }
+    }
     return m;
 }
 

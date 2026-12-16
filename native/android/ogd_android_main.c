@@ -489,6 +489,7 @@ void oa_perf_frame(uint64_t draws, unsigned width, unsigned height)
 }
 
 static atomic_int g_scaling_dirty = 0;
+static atomic_int g_safe_vulkan = 0;
 
 __attribute__((visibility("hidden"))) void ogd_scaling_mark_dirty(void)
 {
@@ -516,7 +517,7 @@ static void ogd_scaling_poll_all(int *out_up, int *out_scale, int *out_dyn,
         last_ns = now;
         int prev_up = c_up, prev_scale = c_scale, prev_dyn = c_dyn;
         int prev_oled = c_oled, prev_fps = c_fps_cap, prev_cs = c_cam_smooth, prev_mb = c_mailbox, prev_bc = c_sw_bc, prev_bh = c_sw_bc_half, prev_uf = c_ui_font;
-        int up = 0, scale = 0, dyn = 0, oled = 1, fps_cap = 60, cam_smooth = 1, mailbox = 0, sw_bc = 0, sw_bc_half = 0, ui_font = 0;
+        int up = 0, scale = 0, dyn = 0, oled = 1, fps_cap = 60, cam_smooth = 1, mailbox = 0, sw_bc = 0, sw_bc_half = 0, ui_font = 0, safe_vk = 0;
         const char *root = getenv("OGD_GAME_ROOT");
         char path[1024];
         if (root && *root) snprintf(path, sizeof(path), "%s/scaling.ini", root);
@@ -572,6 +573,8 @@ static void ogd_scaling_poll_all(int *out_up, int *out_scale, int *out_dyn,
                     sw_bc_half = atoi(v) ? 1 : 0;
                 } else if (!strcasecmp(k, "ui_font")) {
                     ui_font = atoi(v);
+                } else if (!strcasecmp(k, "safe_vulkan")) {
+                    safe_vk = atoi(v) ? 1 : 0;
                 } else if (!strcasecmp(k, "dialogue_boost")) {
                     ogd_audio_set_dialogue_boost(strtof(v, NULL));
                 } else if (!strcasecmp(k, "duck_floor")) {
@@ -595,6 +598,8 @@ static void ogd_scaling_poll_all(int *out_up, int *out_scale, int *out_dyn,
         sw_bc = sw_bc ? 1 : 0;
         sw_bc_half = sw_bc_half ? 1 : 0;
         if (ui_font < 0 || ui_font > 4) ui_font = 0;
+        safe_vk = safe_vk ? 1 : 0;
+        atomic_store_explicit(&g_safe_vulkan, safe_vk, memory_order_release);
         c_up = up; c_scale = scale; c_dyn = dyn; c_oled = oled; c_fps_cap = fps_cap; c_cam_smooth = cam_smooth; c_mailbox = mailbox; c_sw_bc = sw_bc; c_sw_bc_half = sw_bc_half; c_ui_font = ui_font;
         if (!c_init || up != prev_up || scale != prev_scale || dyn != prev_dyn ||
             oled != prev_oled || fps_cap != prev_fps || cam_smooth != prev_cs ||
@@ -669,6 +674,14 @@ __attribute__((visibility("hidden"))) int ogd_ui_font(void)
     int uf = 0;
     ogd_scaling_poll_all(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &uf);
     return uf;
+}
+
+__attribute__((visibility("hidden"))) int ogd_safe_vulkan(void)
+{
+    const char *env = getenv("OGD_SAFE_VULKAN");
+    if (env && atoi(env) != 0) return 1;
+    ogd_scaling_poll_all(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    return atomic_load_explicit(&g_safe_vulkan, memory_order_acquire) ? 1 : 0;
 }
 
 static void mkdir_p(const char *path)
@@ -957,14 +970,115 @@ static RtModule *load_rebased_mod(const char *root, const char *file, const char
     return rt_load_module(path, modname, fns, nfns);
 }
 
+static void ogd_ensure_android_options(const char *root)
+{
+    static const char *const dirs[] = {
+        "Users",
+        "Users/GrimDawn",
+        "Users/GrimDawn/Documents",
+        "Users/GrimDawn/Documents/My Games",
+        "Users/GrimDawn/Documents/My Games/Grim Dawn",
+        "Users/GrimDawn/Documents/My Games/Grim Dawn/Settings",
+    };
+    const char *base = (root && *root) ? root : ".";
+    char path[1024];
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
+        snprintf(path, sizeof(path), "%s/%s", base, dirs[i]);
+        mkdir(path, 0775);
+    }
+    snprintf(path, sizeof(path), "%s/Users/GrimDawn/Documents/My Games/Grim Dawn/Settings/options.txt", base);
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        fp = fopen(path, "wb");
+        if (fp) {
+            fputs("cloudSaving = false\ngamepadSupport = true\nuiScale = 1\nmaxResourceThreads = 4\n", fp);
+            fclose(fp);
+        }
+        return;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return;
+    }
+    long len = ftell(fp);
+    if (len < 0 || len > 1048576 || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return;
+    }
+    char *buf = (char *)malloc((size_t)len + 1);
+    if (!buf) {
+        fclose(fp);
+        return;
+    }
+    size_t n = fread(buf, 1, (size_t)len, fp);
+    buf[n] = '\0';
+    fclose(fp);
+
+    static const char *const pairs[][2] = {
+        { "cloudSaving = true", "cloudSaving = false" },
+        { "gamepadSupport = false", "gamepadSupport = true" },
+        { "maxResourceThreads = 1", "maxResourceThreads = 4" },
+    };
+    int changed = 0;
+    for (size_t p = 0; p < sizeof(pairs) / sizeof(pairs[0]); ++p) {
+        if (strstr(buf, pairs[p][0])) {
+            changed = 1;
+            break;
+        }
+    }
+    if (changed) {
+        FILE *out = fopen(path, "wb");
+        if (out) {
+            const char *cur = buf;
+            while (*cur) {
+                const char *best_hit = NULL;
+                size_t best_idx = 0;
+                for (size_t p = 0; p < sizeof(pairs) / sizeof(pairs[0]); ++p) {
+                    const char *h = strstr(cur, pairs[p][0]);
+                    if (h && (!best_hit || h < best_hit)) {
+                        best_hit = h;
+                        best_idx = p;
+                    }
+                }
+                if (!best_hit) {
+                    fputs(cur, out);
+                    break;
+                }
+                fwrite(cur, 1, (size_t)(best_hit - cur), out);
+                fputs(pairs[best_idx][1], out);
+                cur = best_hit + strlen(pairs[best_idx][0]);
+            }
+            fclose(out);
+        }
+    }
+    free(buf);
+}
+
 static void *ogd_guest_thread(void *arg)
 {
     (void)arg;
     const char *root = getenv("OGD_GAME_ROOT");
     if (root && *root) chdir(root);
+    ogd_ensure_android_options(root);
 
     rt_mem_init();
     host_install_fault_handler();
+    rt_log("OGD_APP version=1.0.2 (expected Grim Dawn v1.3.1.1 GOG 2026-11-13)");
+    {
+        char infop[1024];
+        if (root && *root) snprintf(infop, sizeof(infop), "%s/install_info.txt", root);
+        else snprintf(infop, sizeof(infop), "install_info.txt");
+        FILE *fp = fopen(infop, "r");
+        if (fp) {
+            char line[512];
+            if (fgets(line, sizeof(line), fp)) {
+                size_t len = strlen(line);
+                while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+                rt_log("OGD_INSTALL %s", line);
+            }
+            fclose(fp);
+        }
+    }
     rt_kernel32_register();
     rt_sync_register();
     rt_dinput_register();

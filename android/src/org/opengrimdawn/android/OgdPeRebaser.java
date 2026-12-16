@@ -1,7 +1,13 @@
 package org.opengrimdawn.android;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.text.SimpleDateFormat;
 import java.util.Arrays;
+import java.util.Date;
+import java.util.Locale;
+import java.util.TimeZone;
 
 /**
  * In-memory 32-bit PE32 HIGHLOW relocation rebaser matching tools/prepare_modules.py
@@ -26,7 +32,72 @@ final class OgdPeRebaser {
             0x12200000
     };
 
+    static final long EXPECTED_ENGINE_SIZE = 0x00382000L;
+    static final long EXPECTED_ENGINE_EP   = 0x0027CF55L;
+    static final long EXPECTED_GAME_SIZE   = 0x008A5000L;
+    static final long EXPECTED_GAME_EP     = 0x004CBD5BL;
+
     private OgdPeRebaser() {}
+
+    static String describePeHeader(byte[] data) {
+        if (data == null || data.length < 0x100 || data[0] != 'M' || data[1] != 'Z') {
+            return "invalid-mz";
+        }
+        long peLong = u32(data, 0x3C);
+        if (peLong < 0 || peLong + 24L + 64L > data.length) {
+            return "corrupt-pe";
+        }
+        int pe = (int) peLong;
+        if (data[pe] != 'P' || data[pe + 1] != 'E' || data[pe + 2] != 0 || data[pe + 3] != 0) {
+            return "invalid-pe";
+        }
+        long ts = u32(data, pe + 8);
+        int opt = pe + 24;
+        long ep = u32(data, opt + 16);
+        long sz = u32(data, opt + 56);
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT);
+        fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+        String date = fmt.format(new Date(ts * 1000L));
+        return String.format(Locale.ROOT, "%s size=0x%08x ep=0x%08x", date, sz, ep);
+    }
+
+    static String verifyV13Module(String modName, byte[] data) {
+        if (modName == null || data == null || data.length < 0x100) return null;
+        long peLong = u32(data, 0x3C);
+        if (peLong < 0 || peLong + 24L + 64L > data.length) return null;
+        int opt = (int) peLong + 24;
+        long ep = u32(data, opt + 16);
+        long sz = u32(data, opt + 56);
+        if ("Engine.dll".equalsIgnoreCase(modName)) {
+            if (sz != EXPECTED_ENGINE_SIZE || ep != EXPECTED_ENGINE_EP) {
+                return modName + " (" + describePeHeader(data) + ")";
+            }
+        } else if ("Game.dll".equalsIgnoreCase(modName)) {
+            if (sz != EXPECTED_GAME_SIZE || ep != EXPECTED_GAME_EP) {
+                return modName + " (" + describePeHeader(data) + ")";
+            }
+        }
+        return null;
+    }
+
+    static String describePeFile(File file) {
+        if (file == null || !file.isFile()) return "missing";
+        byte[] buf = new byte[(int) Math.min(2048L, file.length())];
+        try (FileInputStream in = new FileInputStream(file)) {
+            int off = 0;
+            while (off < buf.length) {
+                int n = in.read(buf, off, buf.length - off);
+                if (n <= 0) break;
+                off += n;
+            }
+            if (off < 0x100) return "short-file";
+            String desc = describePeHeader(buf);
+            String mismatch = verifyV13Module(file.getName(), buf);
+            return desc + (mismatch == null ? " [v1.3.1.1-OK]" : " [MISMATCH]");
+        } catch (IOException ex) {
+            return "read-err";
+        }
+    }
 
     private static final class Section {
         final long va;

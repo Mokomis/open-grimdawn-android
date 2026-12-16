@@ -754,7 +754,7 @@ void ogd_imgui_init(int width, int height) {
         io.DisplaySize = ImVec2((float)g_fb_w, (float)g_fb_h);
 
         ImFontConfig fcfg;
-        fcfg.SizePixels = 26.0f;
+        fcfg.SizePixels = 31.0f;
         fcfg.OversampleH = 1;
         fcfg.OversampleV = 1;
         g_fonts[0] = io.Fonts->AddFontDefault(&fcfg);
@@ -774,7 +774,7 @@ void ogd_imgui_init(int width, int height) {
                 ImFontConfig tcfg;
                 tcfg.OversampleH = 2;
                 tcfg.OversampleV = 1;
-                g_fonts[i] = io.Fonts->AddFontFromFileTTF(fpath, 25.0f, &tcfg);
+                g_fonts[i] = io.Fonts->AddFontFromFileTTF(fpath, 31.0f, &tcfg);
             }
             if (!g_fonts[i]) g_fonts[i] = g_fonts[0];
         }

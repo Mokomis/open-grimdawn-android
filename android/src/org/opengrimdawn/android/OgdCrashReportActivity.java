@@ -25,6 +25,7 @@ import android.widget.TextView;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -250,6 +251,24 @@ public final class OgdCrashReportActivity extends Activity {
         b4Setup.leftMargin = gap;
         row2.addView(setupBtn, b4Setup);
 
+        if (canLaunch) {
+            Button safeVkBtn = new Button(this);
+            safeVkBtn.setText("Safe Vulkan");
+            OgdDialogs.styleChoiceButton(safeVkBtn, false);
+            safeVkBtn.setOnClickListener(v -> {
+                enableSafeVulkan(gameRoot);
+                OgdCrashReportActivity.markLaunchStarted(this);
+                Intent intent = new Intent(this, OgdActivity.class);
+                intent.putExtra(OgdSetupActivity.EXTRA_GAME_ROOT, gameRoot.getAbsolutePath());
+                startActivity(intent);
+                finish();
+            });
+            LinearLayout.LayoutParams b4Safe = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            b4Safe.leftMargin = gap;
+            row2.addView(safeVkBtn, b4Safe);
+        }
+
         Button closeOrPlayBtn = new Button(this);
         closeOrPlayBtn.setText(canLaunch ? "Launch Game" : "Close");
         OgdDialogs.styleChoiceButton(closeOrPlayBtn, false);
@@ -303,10 +322,28 @@ public final class OgdCrashReportActivity extends Activity {
 
         cachedGpuLine = "";
         if (root != null) {
+            File infoFile = new File(root, "install_info.txt");
+            if (infoFile.isFile()) {
+                try (BufferedReader br = new BufferedReader(
+                        new InputStreamReader(new FileInputStream(infoFile), StandardCharsets.UTF_8))) {
+                    String line = br.readLine();
+                    if (line != null && !line.trim().isEmpty()) {
+                        sb.append("Install: ").append(line.trim()).append('\n');
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            sb.append("Binaries: Engine.dll=[")
+                    .append(OgdPeRebaser.describePeFile(new File(root, "rebased/Engine.dll")))
+                    .append("] | Game.dll=[")
+                    .append(OgdPeRebaser.describePeFile(new File(root, "rebased/Game.dll")))
+                    .append("]\n");
             File vkLog = new File(root, "ogd_vulkan.log");
-            appendMatchingLines(vkLog, sb, new String[]{"GPU ", "GPU_CAPS ", "AF device", "OGD_VK"}, 4);
+            appendMatchingLines(vkLog, sb, new String[]{
+                    "GPU ", "GPU_DRIVER ", "GPU_CAPS ", "VULKAN_SAFE_MODE ", "AF device", "OGD_VK"
+            }, 6);
             File rtLog = new File(root, "pc-runtime.log");
-            appendMatchingLines(rtLog, sb, new String[]{"OGD_AUTOPRESET:", "OGD_FONT"}, 2);
+            appendMatchingLines(rtLog, sb, new String[]{"OGD_APP ", "FATAL:", "OGD_AUTOPRESET:", "OGD_FONT"}, 6);
             File ini = new File(root, "scaling.ini");
             if (ini.isFile()) {
                 sb.append("scaling.ini: ");
@@ -580,6 +617,35 @@ public final class OgdCrashReportActivity extends Activity {
                     : "Opened GitHub Issues.");
         } catch (Exception err) {
             statusView.setText("Could not open browser: " + err.getMessage());
+        }
+    }
+
+    private static void enableSafeVulkan(File root) {
+        if (root == null) return;
+        File ini = new File(root, "scaling.ini");
+        StringBuilder out = new StringBuilder();
+        if (ini.isFile()) {
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(new FileInputStream(ini), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String t = line.trim().toLowerCase(Locale.ROOT);
+                    if (t.startsWith("safe_vulkan") || t.startsWith("upscaler")
+                            || t.startsWith("3d_scale") || t.startsWith("present_mode")) {
+                        continue;
+                    }
+                    out.append(line).append('\n');
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        out.append("safe_vulkan = 1\n");
+        out.append("upscaler = none\n");
+        out.append("3d_scale = 0\n");
+        out.append("present_mode = fifo\n");
+        try (FileOutputStream fos = new FileOutputStream(ini, false)) {
+            fos.write(out.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
         }
     }
 

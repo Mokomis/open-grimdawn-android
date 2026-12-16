@@ -477,7 +477,11 @@ static int translate_sockopt(int wlevel, int wopt, int *hlevel, int *hopt)
             case 11: *hopt = IP_MULTICAST_LOOP;  return 1;
             case 12: *hopt = IP_ADD_MEMBERSHIP;  return 1;
             case 13: *hopt = IP_DROP_MEMBERSHIP; return 1;
+#ifdef IP_MTU_DISCOVER
             case 14: *hopt = IP_MTU_DISCOVER;    return 1;
+#elif defined(IP_DONTFRAG)
+            case 14: *hopt = IP_DONTFRAG;        return 1;
+#endif
             default: return 0;
         }
     }
@@ -520,6 +524,7 @@ static void ws_setsockopt(X86Ctx *ctx)
         RET(0);
         return;
     }
+#ifdef IP_MTU_DISCOVER
     if (wlevel == IPPROTO_IP && wopt == 14 && optval && optlen >= 4) {
         int val = ld32(optval) ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
         if (setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &val, sizeof(val)) != 0) {
@@ -531,6 +536,19 @@ static void ws_setsockopt(X86Ctx *ctx)
         RET(0);
         return;
     }
+#elif defined(IP_DONTFRAG)
+    if (wlevel == IPPROTO_IP && wopt == 14 && optval && optlen >= 4) {
+        int val = ld32(optval) ? 1 : 0;
+        if (setsockopt(fd, IPPROTO_IP, IP_DONTFRAG, &val, sizeof(val)) != 0) {
+            set_wsa_err_from_errno(errno);
+            RET(WIN_SOCKET_ERROR);
+            return;
+        }
+        tls_wsa_err = 0;
+        RET(0);
+        return;
+    }
+#endif
     if (setsockopt(fd, hlevel, hopt, optval ? rt_ptr(optval) : NULL, (socklen_t)(optlen > 0 ? optlen : 0)) != 0) {
         set_wsa_err_from_errno(errno);
         RET(WIN_SOCKET_ERROR);

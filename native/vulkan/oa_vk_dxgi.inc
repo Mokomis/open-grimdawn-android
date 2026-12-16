@@ -245,21 +245,25 @@ static VkResult create_swapchain(oa_chain *s) {
 static VkResult present_check_surface(oa_chain *s)
 {
     if(!s->present.recheck || s->present.recreate || g_frame<s->next_surface_check)return VK_SUCCESS;
-    s->next_surface_check=g_frame+120;
     s->present.recheck=0;
     VkSurfaceCapabilitiesKHR cap;
     VkResult r=pvkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_phys,s->surface,&cap);
-    if(r!=VK_SUCCESS){logf_("PRESENT capability recheck result=%d",r);return r;}
+    if(r!=VK_SUCCESS){s->next_surface_check=g_frame+120;logf_("PRESENT capability recheck result=%d",r);return r;}
     extern int oa_android_buffer_width(void),oa_android_buffer_height(void);
     VkExtent2D effective;
     VkSurfaceTransformFlagBitsKHR transform;
     int changed=oa_present_surface_changed(s->extent,s->configured_transform,
         s->present.current?s->present.current->count:0,&cap,
         oa_android_buffer_width(),oa_android_buffer_height(),&effective,&transform);
-    if(changed)s->present.recreate=1;
-    logf_("PRESENT SUBOPTIMAL recheck changed=%d extent=%ux%u->%ux%u chosen_transform=%#x->%#x surface_current=%#x",
-        changed,s->extent.width,s->extent.height,effective.width,effective.height,
-        s->configured_transform,transform,cap.currentTransform);
+    if(changed){
+        s->present.recreate=1;
+        s->next_surface_check=g_frame+120;
+        logf_("PRESENT SUBOPTIMAL recheck changed=%d extent=%ux%u->%ux%u chosen_transform=%#x->%#x surface_current=%#x",
+            changed,s->extent.width,s->extent.height,effective.width,effective.height,
+            s->configured_transform,transform,cap.currentTransform);
+    }else{
+        s->next_surface_check=g_frame+1800;
+    }
     return VK_SUCCESS;
 }
 
@@ -336,9 +340,15 @@ static VkResult present_ensure_window(oa_chain *s,ANativeWindow *window,uint64_t
             if(o->native_window==window)return VK_NOT_READY;
     }
     ANativeWindow_acquire(window);
+#ifdef __APPLE__
+    VkMetalSurfaceCreateInfoEXT info={VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT};
+    info.pLayer=window->metal_layer;
+    VkResult result=pvkCreateMetalSurfaceEXT(g_instance,&info,NULL,&s->surface);
+#else
     VkAndroidSurfaceCreateInfoKHR info={VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     info.window=window;
     VkResult result=pvkCreateAndroidSurfaceKHR(g_instance,&info,NULL,&s->surface);
+#endif
     if(result!=VK_SUCCESS){ANativeWindow_release(window);return result;}
     s->native_window=window;s->window_generation=generation;s->surface_lost=0;
     s->present.recreate=1;s->next_surface_check=0;s->suboptimal_reported=0;

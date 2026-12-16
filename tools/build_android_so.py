@@ -216,9 +216,10 @@ def main() -> None:
             raise FileNotFoundError(f"No lifted C files found in {mod_src_dir}")
         for src in srcs:
             opt = "-O3"
+            fp_flag = "-ffp-contract=off" if (mod == "engine" and src.name == "shard_017.c") else "-ffp-contract=fast"
             obj = mod_obj_dir / (src.stem + ".o")
             flags = common + [
-                opt, "-ffp-contract=fast", "-DOA_X86_APPROX_PROFILE", "-DX86_TSO=0", "-DX86_FLOAT_PLAIN=1",
+                opt, fp_flag, "-DOA_X86_APPROX_PROFILE", "-DX86_TSO=0", "-DX86_FLOAT_PLAIN=1",
                 "-fvisibility=hidden", "-fno-semantic-interposition",
                 "-Wno-unused-label", "-Wno-unused-variable", "-Wno-unused-parameter",
             ] + lifted_inc
@@ -264,8 +265,8 @@ def main() -> None:
         "-Wl,-z,max-page-size=16384",
         "-Wl,-z,common-page-size=16384",
         "-Wl,-u,ANativeActivity_onCreate",
-        "-Wl,--wrap=f_10221A70",
-        "-Wl,--wrap=f_101626B0",
+        "-Wl,--wrap=f_1021E5D0",
+        "-Wl,--wrap=f_10164840",
         "-lm", "-llog", "-landroid", "-laaudio", "-lz", "-ldl",
     ]
     print(f"Linking {args.output} ({len(all_objs)} objects)...", flush=True)

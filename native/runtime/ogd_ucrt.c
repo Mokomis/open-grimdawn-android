@@ -304,6 +304,15 @@ static void u_strtol(X86Ctx *ctx)
     if (eg) st32(eg, (s && end) ? sg + (uint32_t)(end - s) : sg);
     RET((uint32_t)(int32_t)v);
 }
+static void u_strtod(X86Ctx *ctx)
+{
+    uint32_t sg = A(0), eg = A(1);
+    const char *s = rt_str(sg);
+    char *end = NULL;
+    double v = s ? strtod(s, &end) : 0.0;
+    if (eg) st32(eg, (s && end) ? sg + (uint32_t)(end - s) : sg);
+    x87_push(ctx, v);
+}
 static void u_strtoul(X86Ctx *ctx)
 {
     uint32_t sg = A(0), eg = A(1);
@@ -542,6 +551,7 @@ static void u_libm_sse2_atan_p(X86Ctx *ctx) { ctx->xmm[0].d[0] = atan(ctx->xmm[0
 static void u_libm_sse2_cos_p(X86Ctx *ctx) { ctx->xmm[0].d[0] = cos(ctx->xmm[0].d[0]); }
 static void u_libm_sse2_exp_p(X86Ctx *ctx) { ctx->xmm[0].d[0] = exp(ctx->xmm[0].d[0]); }
 static void u_libm_sse2_log_p(X86Ctx *ctx) { ctx->xmm[0].d[0] = log(ctx->xmm[0].d[0]); }
+static void u_libm_sse2_log10_p(X86Ctx *ctx) { ctx->xmm[0].d[0] = log10(ctx->xmm[0].d[0]); }
 static void u_libm_sse2_pow_p(X86Ctx *ctx) { ctx->xmm[0].d[0] = pow(ctx->xmm[0].d[0], ctx->xmm[1].d[0]); }
 static void u_libm_sse2_sin_p(X86Ctx *ctx) { ctx->xmm[0].d[0] = sin(ctx->xmm[0].d[0]); }
 static void u_libm_sse2_sqrt_p(X86Ctx *ctx) { ctx->xmm[0].d[0] = sqrt(ctx->xmm[0].d[0]); }
@@ -1888,6 +1898,7 @@ static const HleDef ogd_ucrt_defs[] = {
     {"api-ms-win-crt-convert-l1-1-0.dll", "_wtoi", u_wtoi, 0},
     {"api-ms-win-crt-convert-l1-1-0.dll", "_wtof", u_wtof, 0},
     {"api-ms-win-crt-convert-l1-1-0.dll", "strtol", u_strtol, 0},
+    {"api-ms-win-crt-convert-l1-1-0.dll", "strtod", u_strtod, 0},
     {"api-ms-win-crt-convert-l1-1-0.dll", "strtoul", u_strtoul, 0},
     {"api-ms-win-crt-convert-l1-1-0.dll", "_strtoui64", u_strtoui64, 0},
     {"api-ms-win-crt-convert-l1-1-0.dll", "_itoa", u_itoa, 0},
@@ -1943,6 +1954,7 @@ static const HleDef ogd_ucrt_defs[] = {
     {"api-ms-win-crt-math-l1-1-0.dll", "_libm_sse2_cos_precise", u_libm_sse2_cos_p, 0},
     {"api-ms-win-crt-math-l1-1-0.dll", "_libm_sse2_exp_precise", u_libm_sse2_exp_p, 0},
     {"api-ms-win-crt-math-l1-1-0.dll", "_libm_sse2_log_precise", u_libm_sse2_log_p, 0},
+    {"api-ms-win-crt-math-l1-1-0.dll", "_libm_sse2_log10_precise", u_libm_sse2_log10_p, 0},
     {"api-ms-win-crt-math-l1-1-0.dll", "_libm_sse2_pow_precise", u_libm_sse2_pow_p, 0},
     {"api-ms-win-crt-math-l1-1-0.dll", "_libm_sse2_sin_precise", u_libm_sse2_sin_p, 0},
     {"api-ms-win-crt-math-l1-1-0.dll", "_libm_sse2_sqrt_precise", u_libm_sse2_sqrt_p, 0},
@@ -2075,6 +2087,10 @@ static const HleDef ogd_ucrt_defs[] = {
     {"msvcp140.dll", "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@I@Z", p_this_ret_this, 1},
     {"msvcp140.dll", "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@M@Z", p_this_ret_this, 1},
     {"msvcp140.dll", "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@P6AAAV01@AAV01@@Z@Z", p_this_ret_this, 1},
+    {"msvcp140.dll", "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@P6AAAVios_base@1@AAV21@@Z@Z", p_this_ret_this, 1},
+    {"msvcp140.dll", "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@_K@Z", p_this_ret_this, 2},
+    {"msvcp140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAI@Z", p_this_ret_this, 1},
+    {"msvcp140.dll", "?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QAE_N_N@Z", p_this_ret0, 1},
     {"msvcp140.dll", "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@PAV?$basic_streambuf@DU?$char_traits@D@std@@@1@@Z", p_ostream_insert_streambuf, 1},
     {"msvcp140.dll", "??Bid@locale@std@@QAEIXZ", p_this_ret0, 0},
     {"msvcp140.dll", "__ogd_loc_dtor",   p_this_ret0, 1},
@@ -2098,6 +2114,9 @@ static const HleDef ogd_ucrt_defs[] = {
     {"msvcp140.dll", "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z", p_this_noop, 2},
     {"msvcp140.dll", "?showmanyc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MAE_JXZ", p_this_ret64_zero, 0},
     {"msvcp140.dll", "?sputc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHD@Z", p_this_ret0, 1},
+    {"msvcp140.dll", "?sgetc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHXZ", p_this_ret_m1, 0},
+    {"msvcp140.dll", "?sbumpc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHXZ", p_this_ret_m1, 0},
+    {"msvcp140.dll", "?snextc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHXZ", p_this_ret_m1, 0},
     {"msvcp140.dll", "?sputn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAE_JPBD_J@Z", p_streambuf_sputn, 3},
     {"msvcp140.dll", "?sync@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MAEHXZ", p_this_ret0, 0},
     {"msvcp140.dll", "?uflow@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MAEHXZ", p_this_ret_m1, 0},

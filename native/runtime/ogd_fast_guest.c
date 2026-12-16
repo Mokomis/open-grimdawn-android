@@ -10,8 +10,12 @@
 #include <string.h>
 #include <time.h>
 
-void __real_f_101626B0(X86Ctx *ctx);
-void f_10219400(X86Ctx *ctx);
+void __real_f_10164840(X86Ctx *ctx);
+void f_10215F10(X86Ctx *ctx);
+#ifdef __APPLE__
+#define __wrap_f_1021E5D0 f_1021E5D0
+#define __wrap_f_10164840 f_10164840
+#endif
 
 static inline int32_t lookup_bone_track_10174CD0(uint32_t anim_ptr, uint32_t bone_ptr)
 {
@@ -76,14 +80,14 @@ static void eval_bone_100A5AF0(X86Ctx *ctx, uint32_t self_ptr, uint32_t anim_ptr
             uint32_t sp = ctx->esp;
             ctx->esp = sp - 4u;
             sts32(sp - 4u, 0x100A5B47u);
-            f_10219400(ctx);
+            f_10215F10(ctx);
             local_ptr = ctx->eax;
         }
     } else {
         uint32_t sp = ctx->esp;
         ctx->esp = sp - 4u;
         sts32(sp - 4u, 0x100A5B47u);
-        f_10219400(ctx);
+        f_10215F10(ctx);
         local_ptr = ctx->eax;
     }
 
@@ -140,7 +144,7 @@ void ogd_fast_100A5AF0(X86Ctx *ctx)
 }
 
 /* __fastcall bool AABBvsFrustum(ecx = float aabb[6], edx = Frustum *f) */
-void __wrap_f_10221A70(X86Ctx *ctx)
+void __wrap_f_1021E5D0(X86Ctx *ctx)
 {
     const float *aabb = (const float *)rt_ptr(ctx->ecx);
     uint32_t frustum = ctx->edx;
@@ -172,11 +176,11 @@ void __wrap_f_10221A70(X86Ctx *ctx)
 }
 
 /* __thiscall void TouchFrameTimestamp(ecx = obj) */
-void __wrap_f_101626B0(X86Ctx *ctx)
+void __wrap_f_10164840(X86Ctx *ctx)
 {
     uint32_t esi = ctx->ecx;
     if (ld32(esi + 0x2Cu) == 2u) {
-        uint32_t frame = ld32(ld32(0x10367534u) + 0x42Cu);
+        uint32_t frame = ld32(ld32(0x1036248Cu) + 0x42Cu);
         st32(esi + 0x34u, frame);
         st32(esi + 0x38u, frame);
         uint32_t st = ld32(esi + 0x58u);
@@ -192,7 +196,7 @@ void __wrap_f_101626B0(X86Ctx *ctx)
             return;
         }
     }
-    __real_f_101626B0(ctx);
+    __real_f_10164840(ctx);
 }
 
 /* __thiscall uint32_t hash_map_uint32_find(ecx = map, out_ptr, key_ptr) */

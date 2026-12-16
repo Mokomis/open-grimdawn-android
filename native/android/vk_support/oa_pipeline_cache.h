@@ -86,6 +86,8 @@ static int cache_store(const void *data, size_t size, uint32_t checksum)
 
 static void pipeline_cache_init(void)
 {
+    extern int ogd_safe_vulkan(void);
+    int safe_vk = ogd_safe_vulkan();
     VkPipelineCacheCreateInfo info = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     const char *root = getenv("OA_OFFLINE_ROOT");
     if (root && *root) {
@@ -94,7 +96,7 @@ static void pipeline_cache_init(void)
         pvkGetPhysicalDeviceProperties(g_phys, &cache_properties);
     }
     size_t size = 0;
-    void *data = cache_path[0] ? cache_read(&size) : NULL;
+    void *data = (!safe_vk && cache_path[0]) ? cache_read(&size) : NULL;
     info.initialDataSize = size;
     info.pInitialData = data;
     VkResult result = pvkCreatePipelineCache(g_dev, &info, NULL, &g_pcache);

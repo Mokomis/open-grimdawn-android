@@ -1,6 +1,7 @@
 package org.opengrimdawn.android;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.ApplicationExitInfo;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -636,6 +637,9 @@ public final class OgdSetupActivity extends Activity {
                 }
             }
 
+            StringBuilder installInfo = new StringBuilder();
+            installInfo.append("edition=").append(edition);
+            List<String> versionMismatches = new ArrayList<>();
             if (peDocs != null) {
                 File rebasedDir = new File(destRoot, "rebased");
                 for (int m = 0; m < peDocs.length; ++m) {
@@ -648,12 +652,23 @@ public final class OgdSetupActivity extends Activity {
                                     edition, idx, modTotal, modName)));
                     try {
                         byte[] raw = readDocBytes(cr, treeUri, peDocs[m].id);
+                        if ("Engine.dll".equalsIgnoreCase(modName) || "Game.dll".equalsIgnoreCase(modName)) {
+                            installInfo.append(" | ").append(modName).append('=')
+                                    .append(OgdPeRebaser.describePeHeader(raw));
+                        }
+                        String mismatch = OgdPeRebaser.verifyV13Module(modName, raw);
+                        if (mismatch != null) versionMismatches.add(mismatch);
                         byte[] rebased = OgdPeRebaser.rebasePe32(raw, targetBase);
                         writeBytesAtomic(new File(rebasedDir, modName), rebased);
                     } catch (IOException ex) {
                         finishImport(false, "Failed to rebase " + modName + ": " + ex.getMessage());
                         return;
                     }
+                }
+                try {
+                    writeBytesAtomic(new File(destRoot, "install_info.txt"),
+                            (installInfo.toString() + "\n").getBytes("UTF-8"));
+                } catch (IOException ignored) {
                 }
             }
 
@@ -682,8 +697,26 @@ public final class OgdSetupActivity extends Activity {
                     return;
                 }
             }
-            finishImport(true, String.format(Locale.ROOT,
-                    "[%s] Import complete (%d copied, %d unchanged).", edition, copied, skipped));
+            if (!versionMismatches.isEmpty()) {
+                StringBuilder warn = new StringBuilder();
+                warn.append("Files imported, but the 32-bit binaries do not match Grim Dawn v1.3.1.1 (GOG 2026-11-13) and will likely crash on Play:\n\n");
+                for (String m : versionMismatches) {
+                    warn.append("• ").append(m).append('\n');
+                }
+                warn.append("\nDetected source: ").append(edition)
+                        .append("\nExpected: GOG v1.3.1.1 (2026-11-13) 32-bit root binaries.");
+                String warnText = warn.toString();
+                finishImport(true, String.format(Locale.ROOT,
+                        "[%s] WARNING: Binary version mismatch (%d copied). See popup.", edition, copied));
+                mainHandler.post(() -> new AlertDialog.Builder(OgdSetupActivity.this)
+                        .setTitle("Incompatible Grim Dawn Version")
+                        .setMessage(warnText)
+                        .setPositiveButton("OK", null)
+                        .show());
+            } else {
+                finishImport(true, String.format(Locale.ROOT,
+                        "[%s] Import complete (%d copied, %d unchanged).", edition, copied, skipped));
+            }
         });
     }
 

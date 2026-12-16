@@ -68,8 +68,12 @@ static int init_vulkan(void) {
     PFN_vkCreateInstance create;
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-    const char *IEXT[5] = {"VK_KHR_surface", "VK_KHR_android_surface"};
-    const char *device_extensions[12] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+#ifdef __APPLE__
+    const char *IEXT[6] = {"VK_KHR_surface", "VK_EXT_metal_surface"};
+#else
+    const char *IEXT[6] = {"VK_KHR_surface", "VK_KHR_android_surface"};
+#endif
+    const char *device_extensions[16] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT placed = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT
     };
@@ -137,6 +141,21 @@ static int init_vulkan(void) {
     g_is_mali = (prop.vendorID == 0x13B5u);
     logf_("GPU %s vendor=0x%x mali=%d api %u.%u", prop.deviceName, prop.vendorID, g_is_mali,
           VK_API_VERSION_MAJOR(prop.apiVersion), VK_API_VERSION_MINOR(prop.apiVersion));
+    extern int ogd_safe_vulkan(void);
+    int safe_vk = ogd_safe_vulkan();
+    if (prop.apiVersion >= VK_API_VERSION_1_2 && pvkGetPhysicalDeviceProperties2) {
+        VkPhysicalDeviceDriverProperties drv = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES
+        };
+        VkPhysicalDeviceProperties2 p2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv
+        };
+        pvkGetPhysicalDeviceProperties2(g_phys, &p2);
+        logf_("GPU_DRIVER id=%u name=\"%s\" info=\"%s\" safe_vulkan=%d",
+              (unsigned)drv.driverID, drv.driverName, drv.driverInfo, safe_vk);
+    } else {
+        logf_("GPU_DRIVER id=0 name=\"unknown\" info=\"api<1.2\" safe_vulkan=%d", safe_vk);
+    }
     g_ubo_align = prop.limits.minUniformBufferOffsetAlignment;
     af_device_limit = prop.limits.maxSamplerAnisotropy;
     logf_("AF device sampler limit=%.0f", (double)af_device_limit);
@@ -177,6 +196,12 @@ static int init_vulkan(void) {
     g_has_dual_src_blend = avail_f2.features.dualSrcBlend != VK_FALSE;
     g_has_fill_non_solid = avail_f2.features.fillModeNonSolid != VK_FALSE;
     g_has_clip_dist = avail_f2.features.shaderClipDistance != VK_FALSE;
+    if (safe_vk) {
+        g_has_depth_clamp = 0;
+        g_has_depth_bias_clamp = 0;
+        g_has_fill_non_solid = 0;
+        logf_("VULKAN_SAFE_MODE active=1 (conservative extensions, no pipeline cache, FIFO)");
+    }
     logf_("GPU_CAPS vendor=0x%x mali=%d bc=%d aniso=%d dclamp=%d dbias=%d indep=%d dual=%d wire=%d clip=%d api=%u.%u",
           prop.vendorID, g_is_mali, g_has_bc, g_has_aniso, g_has_depth_clamp, g_has_depth_bias_clamp,
           g_has_indep_blend, g_has_dual_src_blend, g_has_fill_non_solid, g_has_clip_dist,
@@ -201,7 +226,7 @@ static int init_vulkan(void) {
     dci.ppEnabledExtensionNames = device_extensions;
     uint32_t extension_count = 0;
     int has_map2 = 0, has_placed = 0, has_maintenance=0, has_metadata=0;
-    int has_dyn_render = 0, has_ext_dyn = 0, has_fmt_list_ext = 0, has_ds_resolve = 0, has_rp2 = 0;
+    int has_dyn_render = 0, has_ext_dyn = 0, has_fmt_list_ext = 0, has_ds_resolve = 0, has_rp2 = 0, has_portability = 0;
     if (!pvkEnumerateDeviceExtensionProperties(g_phys, NULL, &extension_count, NULL) && extension_count) {
         VkExtensionProperties *extensions = calloc(extension_count, sizeof(*extensions));
         if (extensions && !pvkEnumerateDeviceExtensionProperties(g_phys, NULL, &extension_count, extensions)) {
@@ -215,10 +240,20 @@ static int init_vulkan(void) {
                 has_fmt_list_ext |= !strcmp(extensions[j].extensionName, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
                 has_ds_resolve |= !strcmp(extensions[j].extensionName, "VK_KHR_depth_stencil_resolve");
                 has_rp2 |= !strcmp(extensions[j].extensionName, "VK_KHR_create_renderpass2");
+                has_portability |= !strcmp(extensions[j].extensionName, "VK_KHR_portability_subset");
             }
         }
         free(extensions);
     }
+    if (has_portability) {
+        device_extensions[dci.enabledExtensionCount++] = "VK_KHR_portability_subset";
+    }
+    if (safe_vk) {
+        has_maintenance = 0;
+        has_map2 = 0;
+        has_placed = 0;
+    }
+    uint32_t base_ext_count = dci.enabledExtensionCount;
     int is_vk13 = prop.apiVersion >= VK_API_VERSION_1_3;
     int is_vk12 = prop.apiVersion >= VK_API_VERSION_1_2;
     void **tail_pnext = NULL;
@@ -287,14 +322,14 @@ static int init_vulkan(void) {
           has_maintenance,maintenance.swapchainMaintenance1,(instance_maintenance && instance_cap2),maintenance_enabled);
     {
         VkResult r = pvkCreateDevice(g_phys, &dci, NULL, &g_dev);
-        if (r && dci.enabledExtensionCount > 1) {
+        if (r && dci.enabledExtensionCount > base_ext_count) {
             logf_("Vulkan optional device features failed %d, retrying standard device", r);
             if (is_vk13) {
                 f13.pNext = NULL;
                 f2.pNext = &f13;
-                dci.enabledExtensionCount = 1;
+                dci.enabledExtensionCount = base_ext_count;
             } else {
-                dci.enabledExtensionCount = 1;
+                dci.enabledExtensionCount = base_ext_count;
                 f2.pNext = NULL;
                 tail_pnext = NULL;
                 if (has_dyn_render) {

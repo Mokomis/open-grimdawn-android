@@ -61,7 +61,7 @@ static void w_norm_path(const char *in, char *out, size_t cap)
 }
 
 /* ---- Host input callbacks required by rt_dinput.c (provided by rt_host_android.c on Android) ---- */
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(OGD_USE_VULKAN_BACKEND)
 int host_mouse_poll(int32_t *dx, int32_t *dy, uint8_t buttons[3])
 {
     if (dx) *dx = 0;
@@ -84,7 +84,7 @@ uint32_t host_pad_rumble(uint32_t index, uint16_t left, uint16_t right)
     (void)right;
     return 0;
 }
-#endif /* !__ANDROID__ */
+#endif /* !__ANDROID__ && !OGD_USE_VULKAN_BACKEND */
 
 /* ---- KERNEL32 gaps (files, thread helpers, strings) ---- */
 #define OGD_F_MAX 512
@@ -259,6 +259,9 @@ static void k_CreateDirectoryA(X86Ctx *ctx)
         set_err(0);
         RET(1);
     } else {
+        if (errno != EEXIST) {
+            rt_log("CreateDirectoryA(\"%s\" -> \"%s\") -> 0 (errno=%d)", rt_str(A(0)), path, errno);
+        }
         set_err(errno == EEXIST ? 183u : 3u);
         RET(0);
     }
@@ -762,7 +765,7 @@ static void k_lstrcpynA(X86Ctx *ctx)
 }
 
 /* ---- USER32 / GDI32 ---- */
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
 extern int oa_android_buffer_width(void);
 extern int oa_android_buffer_height(void);
 extern void *host_window_create(int w, int h, const char *title);
@@ -783,7 +786,7 @@ static int u_window_created;
 
 static void ogd_screen_dims(uint32_t *w, uint32_t *h)
 {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
     int bw = oa_android_buffer_width();
     int bh = oa_android_buffer_height();
     *w = bw > 0 ? (uint32_t)bw : 1920u;
@@ -813,7 +816,7 @@ static void u_CreateWindowExA(X86Ctx *ctx)
     rt_log("USER32 CreateWindowExA(class=\"%s\", title=\"%s\", %ux%u, wndproc=%#x)",
            cls ? cls : "", title ? title : "", u_win_w, u_win_h, u_wndproc_guest);
     u_window_created = 1;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
     host_window_create((int)u_win_w, (int)u_win_h, title ? title : "Grim Dawn");
 #endif
     if (u_wndproc_guest) {
@@ -894,7 +897,7 @@ static void u_GetCursorPos(X86Ctx *ctx)
 {
     uint32_t p = A(0);
     if (p) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
         int mx = 0, my = 0;
         uint32_t bw, bh;
         ogd_screen_dims(&bw, &bh);
@@ -914,7 +917,7 @@ static void u_SetCursorPos(X86Ctx *ctx)
 {
     int32_t gx = (int32_t)A(0);
     int32_t gy = (int32_t)A(1);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
     uint32_t bw, bh;
     ogd_screen_dims(&bw, &bh);
     int mx = (u_win_w && bw) ? (int)(((int64_t)gx * (int64_t)bw) / (int64_t)u_win_w) : gx;
@@ -928,7 +931,7 @@ static void u_SetCursorPos(X86Ctx *ctx)
 static void u_SendInput(X86Ctx *ctx)
 {
     uint32_t cInputs = A(0), pInputs = A(1), cbSize = A(2);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
     if (!pInputs || cbSize < 28u) { RET(0); return; }
     uint32_t bw, bh;
     ogd_screen_dims(&bw, &bh);
@@ -997,7 +1000,7 @@ static void u_SetWindowPos(X86Ctx *ctx)
 }
 static void u_GetKeyState(X86Ctx *ctx)
 {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
     uint32_t vk = A(0);
     uint8_t btns[3] = {0, 0, 0};
     ogd_android_get_mouse(NULL, NULL, btns);
@@ -1018,7 +1021,7 @@ static void u_GetKeyboardState(X86Ctx *ctx)
     if (lp) {
         uint8_t *p = rt_ptr(lp);
         memset(p, 0, 256);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
         for (uint32_t vk = 0; vk < 256; vk++)
             if (ogd_android_get_key_down(vk)) p[vk] = 0x80u;
         if (p[0xA0] || p[0xA1]) p[0x10] = 0x80u;
@@ -1092,7 +1095,7 @@ static void u_ToUnicode(X86Ctx *ctx)
 }
 static void u_PeekMessageA(X86Ctx *ctx)
 {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
     uint32_t lpMsg = A(0), wRemove = A(4);
     void *hwnd = NULL;
     uint32_t msg = 0, wp = 0, lp = 0, tm = 0;
@@ -1192,7 +1195,7 @@ static void s_ShellExecuteA(X86Ctx *ctx)
     const char *file = rt_str(A(2));
     rt_log("ShellExecuteA(op=%s, file=%s)", op ? op : "", file ? file : "");
     if (file && (!strncasecmp(file, "http://", 7) || !strncasecmp(file, "https://", 8))) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
         extern void ogd_android_open_url(const char *url);
         ogd_android_open_url(file);
 #endif
@@ -1200,7 +1203,10 @@ static void s_ShellExecuteA(X86Ctx *ctx)
     RET(33); /* > 32 indicates Win32 ShellExecute success */
 }
 
-/* ---- CrashReport / StatReport / SteamAPI ---- */
+/* ---- CrashReport / StatReport / SteamAPI / GalaxyAPI ---- */
+static uint32_t galaxy_iface_user, galaxy_iface_friends, galaxy_iface_stats;
+static uint32_t galaxy_iface_matchmaking, galaxy_iface_networking, galaxy_iface_listener;
+static void galaxy_init(X86Ctx *ctx) { (void)ctx; rt_log("galaxy_api: Init() stub"); RET(0); }
 static uint32_t steam_iface_generic, steam_iface_utils, steam_iface_client, steam_iface_mm_servers;
 static uint32_t steam_iface_user, steam_iface_friends, steam_iface_apps, steam_iface_controller;
 static uint32_t steam_iface_userstats, steam_iface_remotestorage, steam_iface_networking;
@@ -1248,6 +1254,11 @@ static void steam_us_get_ach_time(X86Ctx *ctx)
 static void steam_rs_get_quota(X86Ctx *ctx)
 {
     (void)ctx;
+    RET(0);
+}
+static void steam_rs_file_write(X86Ctx *ctx)
+{
+    rt_log("steam_api: RemoteStorage::FileWrite(\"%s\", %u) -> 0 (cloud disabled)", rt_str(A(0)), A(2));
     RET(0);
 }
 static void steam_ctrl_analog_data(X86Ctx *ctx)
@@ -1537,7 +1548,7 @@ static void init_steam_ifaces(void)
     steam_iface_userstats = make_steam_vtbl("__sus_", 64, userstats_defs, sizeof(userstats_defs) / sizeof(*userstats_defs));
 
     static const HleDef rs_defs[] = {
-        {"steam_api.dll", "__srs_0",  steam_ret0,           3}, /* FileWrite */
+        {"steam_api.dll", "__srs_0",  steam_rs_file_write,  3}, /* FileWrite */
         {"steam_api.dll", "__srs_1",  steam_ret0,           3}, /* FileRead */
         {"steam_api.dll", "__srs_2",  steam_ret64_0,        3}, /* FileWriteAsync */
         {"steam_api.dll", "__srs_3",  steam_ret64_0,        3}, /* FileReadAsync */
@@ -1563,7 +1574,59 @@ static void init_steam_ifaces(void)
         {"steam_api.dll", "__srs_23", steam_ret0,           1}, /* SetCloudEnabledForApp */
     };
     steam_iface_remotestorage = make_steam_vtbl("__srs_", 64, rs_defs, sizeof(rs_defs) / sizeof(*rs_defs));
+
+    static const HleDef guser_defs[] = {
+        {"galaxy.dll", "__guser_2",  steam_user_get_steamid, 1}, /* GetGalaxyID */
+        {"galaxy.dll", "__guser_6",  steam_ret0,             2},
+        {"galaxy.dll", "__guser_21", steam_ret0,             0}, /* IsLoggedOn */
+    };
+    galaxy_iface_user = make_steam_vtbl("__guser_", 32, guser_defs, sizeof(guser_defs) / sizeof(*guser_defs));
+
+    static const HleDef glr_defs[] = {
+        {"galaxy.dll", "__glr_1", steam_ret0, 2}, /* Register */
+        {"galaxy.dll", "__glr_2", steam_ret0, 2}, /* Unregister */
+    };
+    galaxy_iface_listener = make_steam_vtbl("__glr_", 16, glr_defs, sizeof(glr_defs) / sizeof(*glr_defs));
+
+    static const HleDef gfr_defs[] = {
+        {"galaxy.dll", "__gfr_16", steam_ret0, 1},
+        {"galaxy.dll", "__gfr_18", steam_ret0, 0},
+    };
+    galaxy_iface_friends = make_steam_vtbl("__gfr_", 32, gfr_defs, sizeof(gfr_defs) / sizeof(*gfr_defs));
+
+    static const HleDef gst_defs[] = {
+        {"galaxy.dll", "__gst_1",  steam_ret0, 3},
+        {"galaxy.dll", "__gst_8",  steam_ret0, 1},
+        {"galaxy.dll", "__gst_10", steam_ret0, 1},
+        {"galaxy.dll", "__gst_11", steam_ret0, 1},
+    };
+    galaxy_iface_stats = make_steam_vtbl("__gst_", 32, gst_defs, sizeof(gst_defs) / sizeof(*gst_defs));
+
+    static const HleDef gmm_defs[] = {
+        {"galaxy.dll", "__gmm_1",  steam_ret0, 6}, /* CreateLobby */
+        {"galaxy.dll", "__gmm_2",  steam_ret0, 2}, /* RequestLobbyList */
+        {"galaxy.dll", "__gmm_4",  steam_ret0, 3}, /* AddRequestLobbyListStringFilter */
+        {"galaxy.dll", "__gmm_7",  steam_ret0, 2},
+        {"galaxy.dll", "__gmm_8",  steam_ret0, 3}, /* JoinLobby(GalaxyID, listener) */
+        {"galaxy.dll", "__gmm_9",  steam_ret0, 3}, /* LeaveLobby */
+        {"galaxy.dll", "__gmm_21", steam_ret0, 5}, /* SetLobbyData(GalaxyID, key, val, listener) */
+    };
+    galaxy_iface_matchmaking = make_steam_vtbl("__gmm_", 32, gmm_defs, sizeof(gmm_defs) / sizeof(*gmm_defs));
+
+    static const HleDef gnet_defs[] = {
+        {"galaxy.dll", "__gnet_1", steam_ret0, 6}, /* SendP2PPacket */
+        {"galaxy.dll", "__gnet_3", steam_ret0, 2}, /* IsP2PPacketAvailable */
+        {"galaxy.dll", "__gnet_4", steam_ret0, 5}, /* ReadP2PPacket */
+    };
+    galaxy_iface_networking = make_steam_vtbl("__gnet_", 16, gnet_defs, sizeof(gnet_defs) / sizeof(*gnet_defs));
 }
+
+static void galaxy_user(X86Ctx *ctx)         { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_user); }
+static void galaxy_friends(X86Ctx *ctx)      { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_friends); }
+static void galaxy_stats(X86Ctx *ctx)        { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_stats); }
+static void galaxy_matchmaking(X86Ctx *ctx)  { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_matchmaking); }
+static void galaxy_networking(X86Ctx *ctx)   { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_networking); }
+static void galaxy_listener(X86Ctx *ctx)     { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_listener); }
 
 static uint32_t pick_steam_iface(const char *ver)
 {
@@ -2366,7 +2429,10 @@ static const HleDef ogd_win32_defs[] = {
     {"wininet.dll", "InternetOpenA", u_user_ret0, 5},
     {"wininet.dll", "InternetOpenUrlA", u_user_ret0, 6},
     {"wininet.dll", "InternetReadFile", u_user_ret0, 4},
+    {"wininet.dll", "InternetReadFileExA", u_user_ret0, 4},
     {"wininet.dll", "InternetSetOptionA", u_user_ret1, 4},
+    {"wininet.dll", "InternetSetStatusCallback", u_user_ret0, 2},
+    {"wininet.dll", "HttpQueryInfoA", u_user_ret0, 5},
 
     /* crashreport & statreport */
     {"crashreport.dll", "?AddFile@CrashReport@CRASHREPORT@@SAXPBD@Z", sr_noop, 0},
@@ -2381,6 +2447,17 @@ static const HleDef ogd_win32_defs[] = {
     {"statreport.dll", "?Initialize@StatReporter@STATREPORT@@QAEXABUInitParams@12@@Z", sr_noop, 1},
     {"statreport.dll", "?Send@StatReporter@STATREPORT@@QAE_NXZ", sr_send, 0},
     {"statreport.dll", "?Send@StatReporter@STATREPORT@@QAE_N_N@Z", sr_send, 1},
+
+    /* galaxy.dll (GOG Galaxy SDK, all __cdecl nargs=0) */
+    {"galaxy.dll", "?Init@api@galaxy@@YAXABUInitOptions@12@@Z", galaxy_init, 0},
+    {"galaxy.dll", "?Shutdown@api@galaxy@@YAXXZ", sr_noop, 0},
+    {"galaxy.dll", "?ProcessData@api@galaxy@@YAXXZ", sr_noop, 0},
+    {"galaxy.dll", "?User@api@galaxy@@YAPAVIUser@12@XZ", galaxy_user, 0},
+    {"galaxy.dll", "?Friends@api@galaxy@@YAPAVIFriends@12@XZ", galaxy_friends, 0},
+    {"galaxy.dll", "?Stats@api@galaxy@@YAPAVIStats@12@XZ", galaxy_stats, 0},
+    {"galaxy.dll", "?Matchmaking@api@galaxy@@YAPAVIMatchmaking@12@XZ", galaxy_matchmaking, 0},
+    {"galaxy.dll", "?Networking@api@galaxy@@YAPAVINetworking@12@XZ", galaxy_networking, 0},
+    {"galaxy.dll", "?ListenerRegistrar@api@galaxy@@YAPAVIListenerRegistrar@12@XZ", galaxy_listener, 0},
 
     /* steam_api (all __cdecl, nargs=0) */
     {"steam_api.dll", "SteamAPI_GetHSteamUser", u_user_ret1, 0},

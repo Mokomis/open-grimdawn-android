@@ -3,12 +3,32 @@
  * updates, queue submit, and swapchain present on the second prime core (cpu7)
  * asynchronously, pipelined up to 1 frame ahead of the main guest thread (cpu6).
  */
+#ifdef __ANDROID__
 #include <linux/futex.h>
+#include <sys/syscall.h>
+#endif
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
-#include <sys/syscall.h>
 #include <unistd.h>
+
+static inline void oa_futex_wake(atomic_uint *addr) {
+#ifdef __ANDROID__
+    syscall(SYS_futex, addr, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+#else
+    (void)addr;
+#endif
+}
+
+static inline void oa_futex_wait(atomic_uint *addr, uint32_t expected) {
+#ifdef __ANDROID__
+    syscall(SYS_futex, addr, FUTEX_WAIT_PRIVATE, expected, NULL, NULL, 0);
+#else
+    (void)addr;
+    (void)expected;
+    usleep(50);
+#endif
+}
 
 extern void ogd_pin_main_core_once(void);
 extern void ogd_pin_render_core_once(void);
@@ -114,14 +134,14 @@ static inline void oa_rt_yield(void) {
 static inline void oa_rt_wake_worker(void) {
     if (atomic_load_explicit(&g_rt.rt_sleeping, memory_order_seq_cst)) {
         atomic_store_explicit(&g_rt.rt_sleeping, 0u, memory_order_relaxed);
-        syscall(SYS_futex, &g_rt.rt_sleeping, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+        oa_futex_wake(&g_rt.rt_sleeping);
     }
 }
 
 static inline void oa_rt_wake_main(void) {
     if (atomic_load_explicit(&g_rt.main_sleeping, memory_order_seq_cst)) {
         atomic_store_explicit(&g_rt.main_sleeping, 0u, memory_order_relaxed);
-        syscall(SYS_futex, &g_rt.main_sleeping, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+        oa_futex_wake(&g_rt.main_sleeping);
     }
 }
 
@@ -147,7 +167,7 @@ static RtCmd *oa_rt_begin_cmd(uint32_t slab_bytes, uint32_t *out_off, uint64_t *
             atomic_store_explicit(&g_rt.main_sleeping, 1u, memory_order_seq_cst);
             oa_rt_wake_worker();
             if ((head - atomic_load_explicit(&g_rt.tail, memory_order_seq_cst)) >= RT_CMD_CAP) {
-                syscall(SYS_futex, &g_rt.main_sleeping, FUTEX_WAIT_PRIVATE, 1, NULL, NULL, 0);
+                oa_futex_wait(&g_rt.main_sleeping, 1);
             }
             atomic_store_explicit(&g_rt.main_sleeping, 0u, memory_order_relaxed);
         }
@@ -182,7 +202,7 @@ static RtCmd *oa_rt_begin_cmd(uint32_t slab_bytes, uint32_t *out_off, uint64_t *
                 atomic_store_explicit(&g_rt.main_sleeping, 1u, memory_order_seq_cst);
                 oa_rt_wake_worker();
                 if (need_tail - atomic_load_explicit(&g_rt.slab_tail, memory_order_seq_cst) > RT_SLAB_SIZE) {
-                    syscall(SYS_futex, &g_rt.main_sleeping, FUTEX_WAIT_PRIVATE, 1, NULL, NULL, 0);
+                    oa_futex_wait(&g_rt.main_sleeping, 1);
                 }
                 atomic_store_explicit(&g_rt.main_sleeping, 0u, memory_order_relaxed);
             }
@@ -375,7 +395,11 @@ static void oa_rt_exec_cmd(ID3D11DeviceContext *imm, const RtCmd *cmd) {
 static void *oa_rt_worker(void *arg) {
     (void)arg;
     ogd_pin_render_core_once();
+#ifdef __ANDROID__
     rt_log("OGD_RT: render thread started tid=%d", (int)gettid());
+#else
+    rt_log("OGD_RT: render thread started tid=%lu", (unsigned long)pthread_self());
+#endif
     ID3D11DeviceContext *imm = g_rt.imm_ctx;
     uint32_t tail = 0;
 
@@ -390,7 +414,7 @@ static void *oa_rt_worker(void *arg) {
             atomic_store_explicit(&g_rt.rt_sleeping, 1u, memory_order_seq_cst);
             head = atomic_load_explicit(&g_rt.head, memory_order_seq_cst);
             if (tail == head) {
-                syscall(SYS_futex, &g_rt.rt_sleeping, FUTEX_WAIT_PRIVATE, 1, NULL, NULL, 0);
+                oa_futex_wait(&g_rt.rt_sleeping, 1);
                 atomic_store_explicit(&g_rt.rt_sleeping, 0u, memory_order_relaxed);
                 continue;
             }
@@ -457,7 +481,7 @@ static void oa_rt_flush(void) {
         atomic_store_explicit(&g_rt.main_sleeping, 1u, memory_order_seq_cst);
         oa_rt_wake_worker();
         if (atomic_load_explicit(&g_rt.fence_done, memory_order_seq_cst) < seq) {
-            syscall(SYS_futex, &g_rt.main_sleeping, FUTEX_WAIT_PRIVATE, 1, NULL, NULL, 0);
+            oa_futex_wait(&g_rt.main_sleeping, 1);
         }
         atomic_store_explicit(&g_rt.main_sleeping, 0u, memory_order_relaxed);
     }
@@ -487,7 +511,7 @@ static HRESULT oa_rt_present(void *swapchain, UINT sync, UINT flags) {
             atomic_store_explicit(&g_rt.main_sleeping, 1u, memory_order_seq_cst);
             oa_rt_wake_worker();
             if (enq - atomic_load_explicit(&g_rt.frames_completed, memory_order_seq_cst) > 1u) {
-                syscall(SYS_futex, &g_rt.main_sleeping, FUTEX_WAIT_PRIVATE, 1, NULL, NULL, 0);
+                oa_futex_wait(&g_rt.main_sleeping, 1);
             }
             atomic_store_explicit(&g_rt.main_sleeping, 0u, memory_order_relaxed);
         }

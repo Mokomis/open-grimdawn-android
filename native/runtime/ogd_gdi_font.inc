@@ -201,10 +201,15 @@ static void g_CreateFontIndirectA(X86Ctx *ctx)
     int32_t lfHeight = lpLogFont ? (int32_t)ld32(lpLogFont) : -16;
     int px_h = (lfHeight < 0) ? -lfHeight : (lfHeight > 0 ? lfHeight : 16);
     {
-        static const int kFontScalePct[5] = { 100, 100, 94, 95, 90 };
+        static const int kFontScalePct[5] = { 100, 112, 106, 106, 104 };
         int uf = ogd_ui_font ? ogd_ui_font() : 0;
         if (uf >= 1 && uf <= 4 && kFontScalePct[uf] != 100) {
             px_h = (px_h * kFontScalePct[uf] + 50) / 100;
+        }
+        if (px_h <= 22) {
+            px_h = (px_h * 130 + 50) / 100;
+        } else if (px_h <= 30) {
+            px_h = (px_h * 115 + 50) / 100;
         }
     }
     if (px_h < 4) px_h = 4;
