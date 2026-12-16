@@ -9,6 +9,7 @@ import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -23,9 +24,16 @@ final class OgdDialogs {
     }
 
     static AlertDialog show(AlertDialog.Builder builder) {
+        return show(builder, null);
+    }
+
+    static AlertDialog show(AlertDialog.Builder builder, View keyboardField) {
         AlertDialog dialog = builder.create();
         Window window = dialog.getWindow();
         if (window != null) {
+            if (keyboardField != null) {
+                window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
             GradientDrawable panel = new GradientDrawable();
             panel.setColor(0xf5101718);
             panel.setStroke(Math.max(1, dp(dialog.getContext(), 1.5f)), 0xffaa9365);
@@ -33,6 +41,9 @@ final class OgdDialogs {
             window.setBackgroundDrawable(panel);
         }
         dialog.show();
+        if (keyboardField != null) {
+            keyboardField.requestFocus();
+        }
         int titleId = dialog.getContext().getResources().getIdentifier("alertTitle", "id", "android");
         TextView title = titleId != 0 ? dialog.findViewById(titleId) : null;
         if (title != null) title.setTextColor(0xffe5d3ad);

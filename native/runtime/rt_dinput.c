@@ -27,7 +27,7 @@ int32_t rt_input_mouse[3];       /* relative x, y, wheel since the last read */
 uint8_t rt_input_buttons[8];
 
 static pthread_mutex_t di_key_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct { uint8_t scan; uint8_t data; } di_key_q[64];
+static struct { uint8_t scan; uint8_t data; } di_key_q[512];
 static uint32_t di_key_head, di_key_tail;
 
 void rt_dinput_push_key(uint8_t scan, int down)
@@ -36,7 +36,7 @@ void rt_dinput_push_key(uint8_t scan, int down)
     uint8_t data = down ? 0x80u : 0u;
     pthread_mutex_lock(&di_key_lock);
     rt_input_keys[scan] = data;
-    uint32_t next = (di_key_tail + 1u) & 63u;
+    uint32_t next = (di_key_tail + 1u) & 511u;
     if (next != di_key_head) {
         di_key_q[di_key_tail].scan = scan;
         di_key_q[di_key_tail].data = data;
@@ -134,7 +134,7 @@ static void v_GetDeviceData(X86Ctx *ctx)
         while (n < room && di_key_head != di_key_tail) {
             uint8_t scan = di_key_q[di_key_head].scan;
             uint8_t data = di_key_q[di_key_head].data;
-            di_key_head = (di_key_head + 1u) & 63u;
+            di_key_head = (di_key_head + 1u) & 511u;
             if (out) {
                 uint32_t e = out + n * cb;
                 memset(rt_ptr(e), 0, cb);

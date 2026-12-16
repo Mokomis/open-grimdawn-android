@@ -1,12 +1,21 @@
 package org.opengrimdawn.android;
 
+import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 
 import java.io.File;
 
@@ -18,6 +27,8 @@ public final class OgdActivity extends NativeActivity {
     private final Handler launchClearHandler = new Handler(Looper.getMainLooper());
     private final Runnable launchClearRunnable = () -> OgdCrashReportActivity.clearLaunchStarted(this);
     private OgdUpdateBadge updateBadge;
+    private volatile String pendingTextInput = null;
+    private AlertDialog textPrompt;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -31,6 +42,7 @@ public final class OgdActivity extends NativeActivity {
     @Override
     protected void onDestroy() {
         launchClearHandler.removeCallbacks(launchClearRunnable);
+        if (textPrompt != null && textPrompt.isShowing()) textPrompt.dismiss();
         if (updateBadge != null) updateBadge.destroy();
         super.onDestroy();
     }
@@ -49,6 +61,94 @@ public final class OgdActivity extends NativeActivity {
 
     public String getUpdateDownloadUrl() {
         return updateBadge != null ? updateBadge.getDownloadUrl() : "";
+    }
+
+    public void openTextInput() {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (textPrompt != null && textPrompt.isShowing()) return;
+            EditText field = new EditText(this);
+            field.setSingleLine(true);
+            field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            field.setTextColor(0xffece5d3);
+            field.setHint("Type text...");
+            field.setHintTextColor(0xff908a7b);
+            field.setBackgroundTintList(ColorStateList.valueOf(0xffaa9365));
+            field.setImeOptions(EditorInfo.IME_ACTION_DONE
+                    | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+            int padding = OgdDialogs.dp(this, 24);
+            field.setPadding(padding, padding / 2, padding, padding / 2);
+
+            AlertDialog prompt = OgdDialogs.show(new AlertDialog.Builder(this)
+                    .setTitle("Enter Text")
+                    .setView(field)
+                    .setCancelable(true)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("OK", null), field);
+            textPrompt = prompt;
+            Window w = prompt.getWindow();
+            if (w != null) {
+                WindowManager.LayoutParams lp = w.getAttributes();
+                lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                lp.y = OgdDialogs.dp(this, 16);
+                w.setAttributes(lp);
+            }
+            final boolean[] resolved = {false};
+            Runnable commit = () -> {
+                if (resolved[0]) return;
+                resolved[0] = true;
+                synchronized (OgdActivity.this) {
+                    pendingTextInput = "1:" + field.getText().toString();
+                }
+                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) imm.hideSoftInputFromWindow(field.getWindowToken(), 0);
+                prompt.dismiss();
+                applyImmersiveMode();
+            };
+            prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> commit.run());
+            field.setOnEditorActionListener((v, actionId, event) -> {
+                boolean submit = actionId == EditorInfo.IME_ACTION_DONE
+                        || actionId == EditorInfo.IME_ACTION_GO
+                        || actionId == EditorInfo.IME_ACTION_SEND
+                        || actionId == EditorInfo.IME_ACTION_NEXT
+                        || actionId == EditorInfo.IME_ACTION_UNSPECIFIED
+                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                            && event.getAction() == KeyEvent.ACTION_DOWN);
+                if (!submit) return false;
+                commit.run();
+                return true;
+            });
+            field.setOnKeyListener((v, keyCode, event) -> {
+                if ((keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                        && event.getAction() == KeyEvent.ACTION_UP) {
+                    commit.run();
+                    return true;
+                }
+                return false;
+            });
+            prompt.setOnDismissListener(d -> {
+                if (!resolved[0]) {
+                    resolved[0] = true;
+                    synchronized (OgdActivity.this) {
+                        pendingTextInput = "0:";
+                    }
+                }
+                if (textPrompt == prompt) textPrompt = null;
+                applyImmersiveMode();
+            });
+            field.post(() -> {
+                field.requestFocus();
+                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) imm.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT);
+            });
+        });
+    }
+
+    public synchronized String consumeTextInput() {
+        String s = pendingTextInput;
+        pendingTextInput = null;
+        return s != null ? s : "";
     }
 
     public String getGameRoot() {

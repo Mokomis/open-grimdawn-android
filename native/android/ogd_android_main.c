@@ -1231,6 +1231,29 @@ static int16_t g_pad_lx, g_pad_ly, g_pad_rx, g_pad_ry;
 
 extern _Atomic uint64_t g_ogd_skills_visible_ms;
 extern _Atomic uint64_t g_ogd_hud_visible_ms;
+static _Atomic uint32_t g_editbox_active_ptr = 0;
+static _Atomic uint64_t g_editbox_active_ms = 0;
+static _Atomic uint32_t g_editbox_click_seq = 0;
+static int g_text_prompt_open = 0;
+static char g_inject_text[256];
+static int g_inject_len = 0, g_inject_pos = 0, g_inject_phase = 0;
+static uint32_t g_inject_cur_vk = 0, g_inject_cur_scan = 0;
+static int g_inject_cur_shift = 0;
+static uint64_t g_inject_next_ms = 0;
+
+static uint64_t ogd_now_ms(void);
+
+void ogd_notify_editbox_focused(uint32_t ptr)
+{
+    atomic_store_explicit(&g_editbox_active_ptr, ptr, memory_order_relaxed);
+    atomic_store_explicit(&g_editbox_active_ms, ogd_now_ms(), memory_order_release);
+}
+
+void ogd_notify_editbox_clicked(uint32_t ptr)
+{
+    ogd_notify_editbox_focused(ptr);
+    atomic_fetch_add_explicit(&g_editbox_click_seq, 1u, memory_order_release);
+}
 
 __attribute__((visibility("hidden"))) int ogd_get_buf_width(void)
 {
@@ -1292,16 +1315,72 @@ static uint16_t android_btn_to_xinput(int32_t code)
     }
 }
 
+static const uint8_t k_az_scan[26] = {
+    0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17,
+    0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13,
+    0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C
+};
+static const uint8_t k_09_scan[10] = {
+    0x0B, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A
+};
+
+static int ogd_ascii_to_key(unsigned char c, uint32_t *vk_out, uint32_t *scan_out, int *shift_out)
+{
+    *vk_out = 0;
+    *scan_out = 0;
+    *shift_out = 0;
+    if (c >= 'a' && c <= 'z') {
+        *vk_out = (uint32_t)('A' + (c - 'a'));
+        *scan_out = k_az_scan[c - 'a'];
+        return 1;
+    }
+    if (c >= 'A' && c <= 'Z') {
+        *vk_out = (uint32_t)c;
+        *scan_out = k_az_scan[c - 'A'];
+        *shift_out = 1;
+        return 1;
+    }
+    if (c >= '0' && c <= '9') {
+        *vk_out = (uint32_t)c;
+        *scan_out = k_09_scan[c - '0'];
+        return 1;
+    }
+    switch (c) {
+    case ' ':  *vk_out = 0x20u; *scan_out = 0x39u; return 1;
+    case '-':  *vk_out = 0xBDu; *scan_out = 0x0Cu; return 1;
+    case '_':  *vk_out = 0xBDu; *scan_out = 0x0Cu; *shift_out = 1; return 1;
+    case '=':  *vk_out = 0xBBu; *scan_out = 0x0Du; return 1;
+    case '+':  *vk_out = 0xBBu; *scan_out = 0x0Du; *shift_out = 1; return 1;
+    case '[':  *vk_out = 0xDBu; *scan_out = 0x1Au; return 1;
+    case '{':  *vk_out = 0xDBu; *scan_out = 0x1Au; *shift_out = 1; return 1;
+    case ']':  *vk_out = 0xDDu; *scan_out = 0x1Bu; return 1;
+    case '}':  *vk_out = 0xDDu; *scan_out = 0x1Bu; *shift_out = 1; return 1;
+    case ';':  *vk_out = 0xBAu; *scan_out = 0x27u; return 1;
+    case ':':  *vk_out = 0xBAu; *scan_out = 0x27u; *shift_out = 1; return 1;
+    case '\'': *vk_out = 0xDEu; *scan_out = 0x28u; return 1;
+    case '"':  *vk_out = 0xDEu; *scan_out = 0x28u; *shift_out = 1; return 1;
+    case ',':  *vk_out = 0xBCu; *scan_out = 0x33u; return 1;
+    case '<':  *vk_out = 0xBCu; *scan_out = 0x33u; *shift_out = 1; return 1;
+    case '.':  *vk_out = 0xBEu; *scan_out = 0x34u; return 1;
+    case '>':  *vk_out = 0xBEu; *scan_out = 0x34u; *shift_out = 1; return 1;
+    case '/':  *vk_out = 0xBFu; *scan_out = 0x35u; return 1;
+    case '?':  *vk_out = 0xBFu; *scan_out = 0x35u; *shift_out = 1; return 1;
+    case '!':  *vk_out = '1';   *scan_out = 0x02u; *shift_out = 1; return 1;
+    case '@':  *vk_out = '2';   *scan_out = 0x03u; *shift_out = 1; return 1;
+    case '#':  *vk_out = '3';   *scan_out = 0x04u; *shift_out = 1; return 1;
+    case '$':  *vk_out = '4';   *scan_out = 0x05u; *shift_out = 1; return 1;
+    case '%':  *vk_out = '5';   *scan_out = 0x06u; *shift_out = 1; return 1;
+    case '^':  *vk_out = '6';   *scan_out = 0x07u; *shift_out = 1; return 1;
+    case '&':  *vk_out = '7';   *scan_out = 0x08u; *shift_out = 1; return 1;
+    case '*':  *vk_out = '8';   *scan_out = 0x09u; *shift_out = 1; return 1;
+    case '(':  *vk_out = '9';   *scan_out = 0x0Au; *shift_out = 1; return 1;
+    case ')':  *vk_out = '0';   *scan_out = 0x0Bu; *shift_out = 1; return 1;
+    default:   return 0;
+    }
+}
+
 static uint32_t android_key_to_vk(int32_t key, uint32_t *scan, int *ext)
 {
-    static const uint8_t k_az_scan[26] = {
-        0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17,
-        0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13,
-        0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C
-    };
-    static const uint8_t k_09_scan[10] = {
-        0x0B, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A
-    };
     *scan = 0;
     *ext = 0;
     if (key >= AKEYCODE_A && key <= AKEYCODE_Z) {
@@ -1681,8 +1760,13 @@ void android_main(struct android_app *app)
         struct android_poll_source *source = NULL;
         int vmouse = atomic_load_explicit(&g_vmouse_on, memory_order_acquire);
         int ui_active = ogd_skills_ui_visible();
-        int need_tick = vmouse || (g_touch_park_ms != 0ull) || (ui_active && (g_lstick_held_dir != 0 || g_pad_stick_dpad != 0));
-        int rc = ALooper_pollOnce(need_tick ? 16 : 250, NULL, &events, (void **)&source);
+        uint64_t loop_now_ms = ogd_now_ms();
+        uint64_t eb_ms = atomic_load_explicit(&g_editbox_active_ms, memory_order_acquire);
+        uint32_t eb_ptr = atomic_load_explicit(&g_editbox_active_ptr, memory_order_relaxed);
+        int eb_focused = (eb_ptr != 0u) && (loop_now_ms >= eb_ms) && ((loop_now_ms - eb_ms) < 400ull);
+        int need_tick = vmouse || (g_touch_park_ms != 0ull) || (g_inject_phase != 0) ||
+                        (ui_active && (g_lstick_held_dir != 0 || g_pad_stick_dpad != 0));
+        int rc = ALooper_pollOnce(need_tick ? 16 : ((eb_focused || g_text_prompt_open) ? 50 : 250), NULL, &events, (void **)&source);
         if (rc >= 0 && source) {
             source->process(app, source);
         }
@@ -1712,6 +1796,90 @@ void android_main(struct android_app *app)
                 if (status[0] && strncmp(status, "Checking", 8) != 0) {
                     update_resolved = 1;
                 }
+            }
+        }
+
+        {
+            static uint32_t last_prompted_ptr = 0;
+            static uint32_t last_click_seq = 0;
+            uint64_t now_ms = ogd_now_ms();
+            uint64_t active_ms = atomic_load_explicit(&g_editbox_active_ms, memory_order_acquire);
+            uint32_t active_ptr = atomic_load_explicit(&g_editbox_active_ptr, memory_order_relaxed);
+            uint32_t click_seq = atomic_load_explicit(&g_editbox_click_seq, memory_order_acquire);
+            int focused = (active_ptr != 0u) && (now_ms >= active_ms) && ((now_ms - active_ms) < 400ull);
+            if (g_text_prompt_open) {
+                char text_buf[260];
+                ogd_android_call_string_method("consumeTextInput", text_buf, sizeof(text_buf));
+                if (text_buf[0] == '1' && text_buf[1] == ':') {
+                    g_text_prompt_open = 0;
+                    snprintf(g_inject_text, sizeof(g_inject_text), "%s", text_buf + 2);
+                    g_inject_len = (int)strlen(g_inject_text);
+                    g_inject_pos = 0;
+                    g_inject_phase = 1;
+                    g_inject_next_ms = now_ms + 80ull;
+                    rt_log("OGD_TEXT_INPUT: commit len=%d", g_inject_len);
+                } else if (text_buf[0] == '0' && text_buf[1] == ':') {
+                    g_text_prompt_open = 0;
+                    rt_log("OGD_TEXT_INPUT: cancelled");
+                }
+            }
+            if (g_inject_phase != 0 && now_ms >= g_inject_next_ms) {
+                if (g_inject_phase == 1) {
+                    rt_android_key(0x23u, 0x4Fu, 1, 1);
+                    rt_android_key(0x23u, 0x4Fu, 1, 0);
+                    for (int k = 0; k < 24; k++) {
+                        rt_android_key(0x08u, 0x0Eu, 0, 1);
+                        rt_android_char(0x08u);
+                        rt_android_key(0x08u, 0x0Eu, 0, 0);
+                    }
+                    if (g_inject_len > 0) {
+                        g_inject_phase = 2;
+                        g_inject_next_ms = now_ms + 25ull;
+                    } else {
+                        g_inject_phase = 0;
+                    }
+                } else if (g_inject_phase == 2) {
+                    unsigned char c = (unsigned char)g_inject_text[g_inject_pos];
+                    uint32_t vk = 0, scan = 0;
+                    int shift = 0;
+                    ogd_ascii_to_key(c, &vk, &scan, &shift);
+                    g_inject_cur_vk = vk;
+                    g_inject_cur_scan = scan;
+                    g_inject_cur_shift = shift;
+                    if (shift) {
+                        rt_android_key(0x10u, 0x2Au, 0, 1);
+                    }
+                    if (vk && scan) {
+                        rt_android_key(vk, scan, 0, 1);
+                    }
+                    rt_android_char((uint32_t)c);
+                    g_inject_phase = 3;
+                    g_inject_next_ms = now_ms + 20ull;
+                } else if (g_inject_phase == 3) {
+                    if (g_inject_cur_vk && g_inject_cur_scan) {
+                        rt_android_key(g_inject_cur_vk, g_inject_cur_scan, 0, 0);
+                    }
+                    if (g_inject_cur_shift) {
+                        rt_android_key(0x10u, 0x2Au, 0, 0);
+                    }
+                    g_inject_pos++;
+                    if (g_inject_pos < g_inject_len) {
+                        g_inject_phase = 2;
+                        g_inject_next_ms = now_ms + 10ull;
+                    } else {
+                        g_inject_phase = 0;
+                    }
+                }
+            }
+            if (!focused && !g_text_prompt_open) {
+                last_prompted_ptr = 0;
+            } else if (focused && !g_text_prompt_open && !ogd_imgui_is_open() &&
+                       (active_ptr != last_prompted_ptr || click_seq != last_click_seq)) {
+                last_prompted_ptr = active_ptr;
+                last_click_seq = click_seq;
+                g_text_prompt_open = 1;
+                rt_log("OGD_TEXT_INPUT: open ptr=%#x seq=%u", active_ptr, click_seq);
+                ogd_android_call_void_method("openTextInput");
             }
         }
 
