@@ -52,7 +52,7 @@ typedef struct {
     unsigned region_level;
     VkImageView hdr_view;
     uint8_t pending_clear_color, pending_clear_depth, pending_clear_stencil, clear_stencil;
-    uint8_t sw_bc, sw_bc_skip;
+    uint8_t sw_bc, sw_bc_skip, shadow_scale;
     uint32_t pending_clear_level;
     float clear_rgba[4];
     float clear_depth;

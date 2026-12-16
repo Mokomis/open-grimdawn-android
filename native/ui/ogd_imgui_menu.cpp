@@ -62,6 +62,9 @@ struct MenuSettings {
     int force_sw_bc = 0;    /* 0/1 */
     int sw_bc_half_res = 0; /* 0/1 */
     int ui_font = 0;        /* 0=original, 1=alegreya, 2=atkinson, 3=inter, 4=lexend */
+    int af_mode = 2;        /* 0=game default, 1=8x, 2=16x */
+    float cas_sharpness = 0.35f; /* 0.0..1.0 */
+    int shadow_2x = 1;      /* 0=native, 1=2x high-res */
 
     float dialogue_boost = 2.4f;
     float duck_floor = 0.30f;
@@ -100,6 +103,7 @@ QueuedEvent g_events[kMaxEvents];
 int g_event_count = 0;
 
 MenuSettings g_cfg;
+bool g_cfg_loaded = false;
 Telemetry g_stats;
 ImFont *g_fonts[5] = {};
 
@@ -195,6 +199,16 @@ void load_settings_from_ini() {
             } else if (!strcasecmp(k, "ui_font")) {
                 cfg.ui_font = atoi(v);
                 if (cfg.ui_font < 0 || cfg.ui_font > 4) cfg.ui_font = 0;
+            } else if (!strcasecmp(k, "af_mode")) {
+                cfg.af_mode = atoi(v);
+                if (cfg.af_mode < 0) cfg.af_mode = 0;
+                if (cfg.af_mode > 2) cfg.af_mode = 2;
+            } else if (!strcasecmp(k, "cas_sharpness")) {
+                cfg.cas_sharpness = strtof(v, nullptr);
+                if (cfg.cas_sharpness < 0.0f) cfg.cas_sharpness = 0.0f;
+                if (cfg.cas_sharpness > 1.0f) cfg.cas_sharpness = 1.0f;
+            } else if (!strcasecmp(k, "shadow_2x")) {
+                cfg.shadow_2x = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
             } else if (!strcasecmp(k, "dialogue_boost")) {
                 cfg.dialogue_boost = strtof(v, nullptr);
             } else if (!strcasecmp(k, "duck_floor")) {
@@ -209,6 +223,7 @@ void load_settings_from_ini() {
     if (ogd_audio_get_duck_floor) cfg.duck_floor = ogd_audio_get_duck_floor();
     if (ogd_audio_get_rolloff_scale) cfg.rolloff_scale = ogd_audio_get_rolloff_scale();
     g_cfg = cfg;
+    g_cfg_loaded = true;
 }
 
 void save_settings_to_ini() {
@@ -235,6 +250,9 @@ void save_settings_to_ini() {
         fprintf(f, "force_sw_bc = %d\n", g_cfg.force_sw_bc ? 1 : 0);
         fprintf(f, "sw_bc_half_res = %d\n", g_cfg.sw_bc_half_res ? 1 : 0);
         fprintf(f, "ui_font = %d\n", g_cfg.ui_font);
+        fprintf(f, "af_mode = %d\n", g_cfg.af_mode);
+        fprintf(f, "cas_sharpness = %.2f\n", g_cfg.cas_sharpness);
+        fprintf(f, "shadow_2x = %d\n", g_cfg.shadow_2x ? 1 : 0);
         fprintf(f, "dialogue_boost = %.2f\n", g_cfg.dialogue_boost);
         fprintf(f, "duck_floor = %.2f\n", g_cfg.duck_floor);
         fprintf(f, "audio_rolloff = %.2f\n", g_cfg.rolloff_scale);
@@ -541,6 +559,23 @@ void draw_graphics_tab() {
     };
     ImGui::SetNextItemWidth(560.0f);
     if (ImGui::Combo("OLED Grading Mode", &g_cfg.oled_mode, kOled, 3)) changed = true;
+
+    static const char *const kAfModes[] = {
+        "Game Default",
+        "8x Forced",
+        "16x Forced"
+    };
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::Combo("Anisotropic Filtering", &g_cfg.af_mode, kAfModes, 3)) changed = true;
+
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::SliderFloat("3D Scene Sharpening (RCAS)", &g_cfg.cas_sharpness, 0.0f, 1.0f, "%.2f")) changed = true;
+
+    bool s2x = g_cfg.shadow_2x != 0;
+    if (ImGui::Checkbox("2x Shadow Map Resolution (Next Launch)", &s2x)) {
+        g_cfg.shadow_2x = s2x ? 1 : 0;
+        changed = true;
+    }
 
     static const int kCaps[] = {0, 30, 40, 60, 90, 120};
     static const char *const kCapLabels[] = {"Uncapped (Display Max)", "30 FPS", "40 FPS", "60 FPS", "90 FPS", "120 FPS"};
@@ -1168,6 +1203,21 @@ int ogd_imgui_build_c_frame(OgdImFrame *out_frame) {
     pthread_mutex_unlock(&g_lock);
     if (url_to_open[0] && ogd_android_open_url) ogd_android_open_url(url_to_open);
     return cmd_cnt > 0 ? 1 : 0;
+}
+
+int ogd_af_mode(void) {
+    if (!g_cfg_loaded) load_settings_from_ini();
+    return g_cfg.af_mode;
+}
+
+float ogd_cas_sharpness(void) {
+    if (!g_cfg_loaded) load_settings_from_ini();
+    return g_cfg.cas_sharpness;
+}
+
+int ogd_shadow_2x(void) {
+    if (!g_cfg_loaded) load_settings_from_ini();
+    return g_cfg.shadow_2x;
 }
 
 }  // extern "C"

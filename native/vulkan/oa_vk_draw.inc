@@ -593,8 +593,13 @@ static int prepare_draw(oa_context *c, UINT n, UINT first, INT base, int is_inde
         c->cache_valid = 1;
     }
     {
-        const float sx = 1.0f / c->region_state.position_to_logical[0];
-        const float sy = 1.0f / c->region_state.position_to_logical[1];
+        float sx = 1.0f / c->region_state.position_to_logical[0];
+        float sy = 1.0f / c->region_state.position_to_logical[1];
+        if (c->dsv && c->dsv->tex && c->dsv->tex->shadow_scale > 1 &&
+            (!c->rtv[0] || (c->rtv[0]->tex && c->rtv[0]->tex->shadow_scale == c->dsv->tex->shadow_scale))) {
+            sx *= (float)c->dsv->tex->shadow_scale;
+            sy *= (float)c->dsv->tex->shadow_scale;
+        }
         VkViewport vp = c->vp;
         if (c->have_vp) {
             vp.x *= sx;
@@ -740,6 +745,7 @@ static int sgsr2_is_enabled_for_frame(void)
 }
 
 static int oa_upscale_region_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *dst);
+static int oa_rcas_pre_ui_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *dst, float sharpness);
 
 static int skip_intro_cart_particle(const oa_context *c)
 {
@@ -793,24 +799,31 @@ static void draw_indexed_i(oa_context *c, UINT n, UINT first, INT base) {
     if (skip_intro_cart_particle(c) || pred_skips(c)) return;
     static uint64_t gd_upscaled_frame;
     int gd_upscale_redirect = 0;
+    float cas_sharp = 0.0f;
     oa_view *gd_orig_rtv = NULL, *gd_orig_dsv = NULL;
     if (!hdr_active && c == g_ctx && n == 4 && !first && !base &&
         gd_upscaled_frame != g_frame &&
-        veil_upscaler_mode(NULL) != OA_UPSCALE_NONE &&
         c->rtv[0] && c->rtv[0]->tex->is_backbuffer &&
         c->ps_srv[0] && c->ps_srv[0]->tex &&
-        c->ps_srv[0]->tex->region_level != OA_RESOLUTION_FULL &&
         c->ps_srv[0]->tex->w == c->rtv[0]->tex->w &&
         c->ps_srv[0]->tex->h == c->rtv[0]->tex->h) {
-        oa_view *post_rtv = gd_get_post_rtv(c->rtv[0]->tex);
-        if (post_rtv) {
-            gd_upscaled_frame = g_frame;
-            end_rendering(c);
-            gd_orig_rtv = c->rtv[0];
-            gd_orig_dsv = c->dsv;
-            c->rtv[0] = post_rtv;
-            c->dsv = NULL;
-            gd_upscale_redirect = 1;
+        extern float ogd_cas_sharpness(void);
+        cas_sharp = ogd_cas_sharpness();
+        int need_up = (c->ps_srv[0]->tex->region_level != OA_RESOLUTION_FULL &&
+                       veil_upscaler_mode(NULL) != OA_UPSCALE_NONE) ? 1 : 0;
+        int need_cas = (c->ps_srv[0]->tex->region_level == OA_RESOLUTION_FULL && cas_sharp > 0.01f) ? 2 : 0;
+        int redir = need_up ? need_up : need_cas;
+        if (redir) {
+            oa_view *post_rtv = gd_get_post_rtv(c->rtv[0]->tex);
+            if (post_rtv) {
+                gd_upscaled_frame = g_frame;
+                end_rendering(c);
+                gd_orig_rtv = c->rtv[0];
+                gd_orig_dsv = c->dsv;
+                c->rtv[0] = post_rtv;
+                c->dsv = NULL;
+                gd_upscale_redirect = redir;
+            }
         }
     }
     if (!prepare_draw(c, n, first, base, 1)) {
@@ -841,7 +854,11 @@ static void draw_indexed_i(oa_context *c, UINT n, UINT first, INT base) {
         end_rendering(c);
         c->rtv[0] = gd_orig_rtv;
         c->dsv = gd_orig_dsv;
-        oa_upscale_region_to_backbuffer(c, gd_post_tex, gd_orig_rtv->tex);
+        if (gd_upscale_redirect == 1) {
+            oa_upscale_region_to_backbuffer(c, gd_post_tex, gd_orig_rtv->tex);
+        } else if (gd_upscale_redirect == 2) {
+            oa_rcas_pre_ui_to_backbuffer(c, gd_post_tex, gd_orig_rtv->tex, cas_sharp);
+        }
     }
 }
 

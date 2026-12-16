@@ -281,6 +281,17 @@ static HRESULT create_texture(const uint32_t *desc, const oa_init *init, oa_tex 
     if (bind & 0x40) { /* depth stencil */
         t->is_depth = 1;
         t->is_rt = 1;
+        if (!is3d && !g_is_mali && !init && (bind & 0x08u) &&
+            t->w == t->h && t->w >= 512u && t->w <= 2048u && t->layers == 1u) {
+            extern int ogd_shadow_2x(void);
+            if (ogd_shadow_2x()) {
+                uint32_t ow = t->w, oh = t->h;
+                t->shadow_scale = 2;
+                t->w *= 2u;
+                t->h *= 2u;
+                logf_("SHADOW_2X scaled %ux%u -> %ux%u fmt=%u", ow, oh, t->w, t->h, t->fmt);
+            }
+        }
         if (t->fmt == 53 || t->fmt == 55) { t->vkfmt = g_d16; t->bytes = (g_d16 == VK_FORMAT_D16_UNORM) ? 2 : 4; t->block = 1; }
         else if (t->fmt == 39 || t->fmt == 40) { t->vkfmt = VK_FORMAT_D32_SFLOAT; t->bytes = 4; t->block = 1; }
         else { t->vkfmt = g_d24s8; t->bytes = 4; t->block = 1; t->has_stencil = 1; }
@@ -306,6 +317,17 @@ static HRESULT create_texture(const uint32_t *desc, const oa_init *init, oa_tex 
                 flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
         }
         if (bind & 0x20) { usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; t->is_rt = 1; }
+        if ((bind & 0x20u) && !is3d && !g_is_mali && !init && t->fmt == 85u &&
+            t->w == t->h && t->w >= 512u && t->w <= 2048u && t->layers == 1u) {
+            extern int ogd_shadow_2x(void);
+            if (ogd_shadow_2x()) {
+                uint32_t ow = t->w, oh = t->h;
+                t->shadow_scale = 2;
+                t->w *= 2u;
+                t->h *= 2u;
+                logf_("SHADOW_2X scaled color RT %ux%u -> %ux%u fmt=%u", ow, oh, t->w, t->h, t->fmt);
+            }
+        }
     }
     usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
     if (misc & 4) flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;

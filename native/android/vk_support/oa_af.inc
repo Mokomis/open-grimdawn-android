@@ -51,19 +51,11 @@ static void af_poll(void)
     static uint64_t next_poll;
     static int logged_initial;
     if (g_frame < next_poll) return;
-    next_poll = g_frame + 180;
-    const char *root = getenv("OA_OFFLINE_ROOT");
-    if (!root) return;
-    char path[4096];
-    if (snprintf(path, sizeof(path), "%s/texture-anisotropy", root) >= (int)sizeof(path)) return;
-    FILE *file = fopen(path, "r");
-    unsigned requested = 0;
-    if (file) {
-        if (fscanf(file, "%u", &requested) != 1 || (requested != 8 && requested != 16))
-            requested = 0;
-        fclose(file);
-    }
-    if (requested > af_device_limit) requested = 0;
+    next_poll = g_frame + 30;
+    extern int ogd_af_mode(void);
+    int mode = ogd_af_mode();
+    unsigned requested = (mode == 2) ? 16u : (mode == 1) ? 8u : 0u;
+    if ((float)requested > af_device_limit) requested = (af_device_limit >= 8.0f) ? 8u : 0u;
     int changed = (requested != af_requested);
     if (changed) {
         af_requested = requested;

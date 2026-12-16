@@ -456,11 +456,13 @@ static int upscale_run_filter(VkCommandBuffer cmd, VkDescriptorSet p1_set, VkDes
                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         inter_tex->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+        extern float ogd_cas_sharpness(void);
+        float cas_s = ogd_cas_sharpness();
         const OaUpscalePush pass2_push = {
             .srcInvSize = {1.0f / (float)dst_rect.extent.width, 1.0f / (float)dst_rect.extent.height},
             .srcOrigin = {0.0f, 0.0f},
             .srcSpan = {1.0f, 1.0f},
-            .sharpness = 0.8f,
+            .sharpness = (cas_s > 0.01f) ? cas_s : 0.8f,
             .pad = 0.0f,
         };
         if (dst_old_layout != dst_render_layout)
@@ -835,6 +837,54 @@ log_active:
                   log_mode == OA_UPSCALE_FSR1 ? "FSR1" : "LINEAR",
                   src_w, src_h, dst->w, dst->h, (int)src->vkfmt, (int)dst->vkfmt);
         }
+    }
+    return 1;
+}
+
+static int oa_rcas_pre_ui_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *dst, float sharpness)
+{
+    if (c != g_ctx || !src || !dst || !dst->is_backbuffer ||
+        !src->image || !dst->image || sharpness <= 0.01f)
+        return 0;
+    if (!upscale_initialize()) return 0;
+    VkPipeline rcas = upscale_fsr_rcas_pipeline(dst->vkfmt);
+    VkImageView src_view = hdr_texture_view(src);
+    VkImageView dst_view = hdr_texture_view(dst);
+    if (!rcas || !src_view || !dst_view) return 0;
+
+    end_rendering(c);
+    VkCommandBuffer cmd = g_cur->cmd;
+    flush_pending_clear(cmd, src);
+    flush_pending_clear(cmd, dst);
+    transition_tex(cmd, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    transition_tex(cmd, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+    OaUpscaleFrame *uf = &upscale_frames[g_cur - g_f];
+    upscale_write_descriptor(uf->pre_ui_pass1_set, src_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const VkExtent2D dst_area = {dst->w, dst->h};
+    const VkRect2D dst_rect = {{0, 0}, dst_area};
+    const OaUpscalePush rcas_push = {
+        .srcInvSize = {1.0f / (float)src->w, 1.0f / (float)src->h},
+        .srcOrigin = {0.0f, 0.0f},
+        .srcSpan = {1.0f, 1.0f},
+        .sharpness = sharpness,
+        .pad = 0.0f,
+    };
+    upscale_draw(cmd, rcas, uf->pre_ui_pass1_set, dst_view,
+                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, dst_area, dst_rect,
+                 VK_ATTACHMENT_LOAD_OP_DONT_CARE, &rcas_push);
+
+    c->pipeline_valid = 0;
+    c->cache_valid = 0;
+    c->region_bindings_epoch = 0;
+
+    static float logged_sharp = -1.0f;
+    static uint32_t logged_w, logged_h;
+    if (fabsf(sharpness - logged_sharp) > 0.01f || logged_w != dst->w || logged_h != dst->h) {
+        logged_sharp = sharpness;
+        logged_w = dst->w;
+        logged_h = dst->h;
+        logf_("RCAS_PRE_UI active sharpness=%.2f (%ux%u)", sharpness, dst->w, dst->h);
     }
     return 1;
 }

@@ -179,6 +179,11 @@ void __wrap_f_1021E5D0(X86Ctx *ctx)
 void __wrap_f_10164840(X86Ctx *ctx)
 {
     uint32_t esi = ctx->ecx;
+    if (__builtin_expect(esi < 0x10000u || esi == 0xFFFFFFFFu, 0)) {
+        ctx->eax = 0u;
+        ctx->esp += 4u;
+        return;
+    }
     if (ld32(esi + 0x2Cu) == 2u) {
         uint32_t frame = ld32(ld32(0x1036248Cu) + 0x42Cu);
         st32(esi + 0x34u, frame);
