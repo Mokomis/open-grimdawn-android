@@ -32,41 +32,41 @@ final class OgdUpdateBadge {
 
     private final Activity activity;
     private final Button button;
-    private final boolean overlayOnlyOnUpdate;
     private boolean started;
-    private boolean visible;
-    private boolean hasFocus = true;
+    private volatile String statusText = "Checking...";
+    private volatile String downloadUrl = "";
     private Uri download;
 
-    private OgdUpdateBadge(Activity activity, boolean overlayOnlyOnUpdate) {
+    private OgdUpdateBadge(Activity activity, boolean inline) {
         this.activity = activity;
-        this.overlayOnlyOnUpdate = overlayOnlyOnUpdate;
-        this.button = makeButton("Checking for updates…", false);
-        this.button.setOnClickListener(v -> open());
-        this.button.setClickable(false);
+        this.button = inline ? makeButton("Checking for updates…", false) : null;
+        if (this.button != null) {
+            this.button.setOnClickListener(v -> open());
+            this.button.setClickable(false);
+        }
     }
 
     static Button createInlineButton(Activity activity) {
-        OgdUpdateBadge badge = new OgdUpdateBadge(activity, false);
+        OgdUpdateBadge badge = new OgdUpdateBadge(activity, true);
         badge.startCheck();
         return badge.button;
     }
 
-    static OgdUpdateBadge createOverlay(Activity activity) {
-        OgdUpdateBadge badge = new OgdUpdateBadge(activity, true);
+    static OgdUpdateBadge createHeadless(Activity activity) {
+        OgdUpdateBadge badge = new OgdUpdateBadge(activity, false);
         badge.startCheck();
         return badge;
     }
 
-    void onWindowFocusChanged(boolean focus) {
-        hasFocus = focus;
-        if (overlayOnlyOnUpdate) {
-            showOverlay(focus);
-        }
+    String getStatusText() {
+        return statusText;
+    }
+
+    String getDownloadUrl() {
+        return downloadUrl;
     }
 
     void destroy() {
-        showOverlay(false);
     }
 
     private Button makeButton(String text, boolean highlight) {
@@ -93,36 +93,6 @@ final class OgdUpdateBadge {
 
     private int dp(int value) {
         return Math.round(value * activity.getResources().getDisplayMetrics().density);
-    }
-
-    private void showOverlay(boolean show) {
-        if (show == visible) return;
-        if (!show) {
-            try {
-                activity.getWindowManager().removeViewImmediate(button);
-            } catch (Exception ignored) {
-            }
-            visible = false;
-            return;
-        }
-        if (activity.isDestroyed() || activity.isFinishing()) return;
-        IBinder token = activity.getWindow().getDecorView().getWindowToken();
-        if (token == null) return;
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT, dp(34),
-                WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                PixelFormat.TRANSLUCENT);
-        params.token = token;
-        params.gravity = Gravity.TOP | Gravity.RIGHT;
-        params.x = dp(12);
-        params.y = dp(8);
-        try {
-            activity.getWindowManager().addView(button, params);
-            visible = true;
-        } catch (Exception ignored) {
-        }
     }
 
     private void startCheck() {
@@ -166,15 +136,15 @@ final class OgdUpdateBadge {
         }
         final String text = message;
         final Uri target = release;
+        statusText = text;
+        downloadUrl = (target != null) ? target.toString() : "";
+        if (button == null) return;
         activity.runOnUiThread(() -> {
             if (activity.isDestroyed()) return;
             download = target;
             button.setText(text);
             button.setClickable(target != null);
             styleButton(button, target != null);
-            if (overlayOnlyOnUpdate && hasFocus) {
-                showOverlay(true);
-            }
         });
     }
 

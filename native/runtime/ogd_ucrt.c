@@ -669,15 +669,17 @@ static size_t u_vformat(const char *fmt, uint32_t va, char *out, size_t out_cap)
             continue;
         }
         const char *spec_start = p++;
-        char spec[64];
+        char spec[64], hspec[68];
+        int has_star = 0;
         while (*p && strchr("-+ #0", *p)) p++;
-        if (*p == '*') { (void)ld32(va); va += 4; p++; }
+        if (*p == '*') { has_star = 1; (void)ld32(va); va += 4; p++; }
         else { while (isdigit((unsigned char)*p)) p++; }
         if (*p == '.') {
             p++;
-            if (*p == '*') { (void)ld32(va); va += 4; p++; }
+            if (*p == '*') { has_star = 1; (void)ld32(va); va += 4; p++; }
             else { while (isdigit((unsigned char)*p)) p++; }
         }
+        const char *len_start = p;
         int is_64 = 0, is_long = 0;
         if (*p == 'l' && p[1] == 'l') { is_64 = 1; p += 2; }
         else if (*p == 'I' && p[1] == '6' && p[2] == '4') { is_64 = 1; p += 3; }
@@ -690,7 +692,10 @@ static size_t u_vformat(const char *fmt, uint32_t va, char *out, size_t out_cap)
         if (slen >= sizeof(spec)) slen = sizeof(spec) - 1;
         memcpy(spec, spec_start, slen);
         spec[slen] = '\0';
+        size_t plen = (size_t)(len_start - spec_start);
+        if (plen + 4 >= sizeof(hspec)) plen = sizeof(hspec) - 5;
 
+        int (*fn)(char *, size_t, const char *, ...) = snprintf;
         char tmp[512];
         int n = 0;
         if (conv == '%') {
@@ -698,7 +703,14 @@ static size_t u_vformat(const char *fmt, uint32_t va, char *out, size_t out_cap)
         } else if (conv == 's' && !is_long) {
             uint32_t gp = ld32(va); va += 4;
             const char *s = gp ? rt_str(gp) : "(null)";
-            n = snprintf(tmp, sizeof(tmp), "%s", s ? s : "(null)");
+            if (has_star) {
+                n = snprintf(tmp, sizeof(tmp), "%s", s ? s : "(null)");
+            } else {
+                memcpy(hspec, spec_start, plen);
+                hspec[plen] = 's';
+                hspec[plen + 1] = '\0';
+                n = fn(tmp, sizeof(tmp), hspec, s ? s : "(null)");
+            }
         } else if (conv == 's' && is_long) {
             uint32_t gp = ld32(va); va += 4;
             u_wstr_to_utf8(gp, tmp, sizeof(tmp));
@@ -709,31 +721,51 @@ static size_t u_vformat(const char *fmt, uint32_t va, char *out, size_t out_cap)
         } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' ||
                    conv == 'g' || conv == 'G') {
             double dv = ldd(va); va += 8;
-            if (strchr(spec, '*'))
+            if (has_star)
                 n = snprintf(tmp, sizeof(tmp), "%g", dv);
-            else {
-                int (*fn)(char *, size_t, const char *, ...) = snprintf;
+            else
                 n = fn(tmp, sizeof(tmp), spec, dv);
-            }
         } else if (conv == 'd' || conv == 'i') {
             if (is_64) {
                 long long v = (long long)ld64(va); va += 8;
-                n = snprintf(tmp, sizeof(tmp), "%lld", v);
+                if (has_star) {
+                    n = snprintf(tmp, sizeof(tmp), "%lld", v);
+                } else {
+                    memcpy(hspec, spec_start, plen);
+                    hspec[plen] = 'l'; hspec[plen + 1] = 'l'; hspec[plen + 2] = conv; hspec[plen + 3] = '\0';
+                    n = fn(tmp, sizeof(tmp), hspec, v);
+                }
             } else {
                 int v = (int)ld32(va); va += 4;
-                n = snprintf(tmp, sizeof(tmp), "%d", v);
+                if (has_star) {
+                    n = snprintf(tmp, sizeof(tmp), "%d", v);
+                } else {
+                    memcpy(hspec, spec_start, plen);
+                    hspec[plen] = conv; hspec[plen + 1] = '\0';
+                    n = fn(tmp, sizeof(tmp), hspec, v);
+                }
             }
         } else if (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o' || conv == 'p') {
             if (is_64) {
                 unsigned long long v = (unsigned long long)ld64(va); va += 8;
-                n = snprintf(tmp, sizeof(tmp), conv == 'X' ? "%llX" : conv == 'x' ? "%llx" : "%llu", v);
+                if (has_star) {
+                    n = snprintf(tmp, sizeof(tmp), conv == 'X' ? "%llX" : conv == 'x' ? "%llx" : conv == 'o' ? "%llo" : "%llu", v);
+                } else {
+                    memcpy(hspec, spec_start, plen);
+                    hspec[plen] = 'l'; hspec[plen + 1] = 'l'; hspec[plen + 2] = (conv == 'p') ? 'X' : conv; hspec[plen + 3] = '\0';
+                    n = fn(tmp, sizeof(tmp), hspec, v);
+                }
             } else {
                 uint32_t v = ld32(va); va += 4;
-                if (conv == 'p') n = snprintf(tmp, sizeof(tmp), "%08X", v);
-                else if (conv == 'X') n = snprintf(tmp, sizeof(tmp), "%X", v);
-                else if (conv == 'x') n = snprintf(tmp, sizeof(tmp), "%x", v);
-                else if (conv == 'o') n = snprintf(tmp, sizeof(tmp), "%o", v);
-                else n = snprintf(tmp, sizeof(tmp), "%u", v);
+                if (conv == 'p') {
+                    n = snprintf(tmp, sizeof(tmp), "%08X", v);
+                } else if (has_star) {
+                    n = snprintf(tmp, sizeof(tmp), conv == 'X' ? "%X" : conv == 'x' ? "%x" : conv == 'o' ? "%o" : "%u", v);
+                } else {
+                    memcpy(hspec, spec_start, plen);
+                    hspec[plen] = conv; hspec[plen + 1] = '\0';
+                    n = fn(tmp, sizeof(tmp), hspec, v);
+                }
             }
         } else {
             tmp[0] = conv; tmp[1] = '\0'; n = 1;

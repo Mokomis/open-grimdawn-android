@@ -27,6 +27,7 @@
 #include <ctype.h>
 
 #include "oa_android_window_lifecycle.h"
+#include "ogd_imgui_menu.h"
 
 extern const X86FnEntry x86_fns_grimdawn[];
 extern const uint32_t x86_fns_grimdawn_count;
@@ -133,6 +134,41 @@ static void ogd_android_call_void_method(const char *method_name)
     if (act_cls) {
         jmethodID mid = (*env)->GetMethodID(env, act_cls, method_name, "()V");
         if (mid) (*env)->CallVoidMethod(env, act->clazz, mid);
+        (*env)->DeleteLocalRef(env, act_cls);
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+}
+
+static void ogd_android_call_string_method(const char *method_name, char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0) return;
+    out[0] = '\0';
+    ANativeActivity *act = g_ogd_activity;
+    if (!act || !act->vm || !act->clazz || !method_name) return;
+    JNIEnv *env = NULL;
+    int attached = 0;
+    jint rc = (*act->vm)->GetEnv(act->vm, (void **)&env, JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if ((*act->vm)->AttachCurrentThread(act->vm, &env, NULL) != JNI_OK) return;
+        attached = 1;
+    } else if (rc != JNI_OK || !env) {
+        return;
+    }
+    jclass act_cls = (*env)->GetObjectClass(env, act->clazz);
+    if (act_cls) {
+        jmethodID mid = (*env)->GetMethodID(env, act_cls, method_name, "()Ljava/lang/String;");
+        if (mid) {
+            jstring jval = (jstring)(*env)->CallObjectMethod(env, act->clazz, mid);
+            if (jval) {
+                const char *utf = (*env)->GetStringUTFChars(env, jval, NULL);
+                if (utf) {
+                    snprintf(out, out_cap, "%s", utf);
+                    (*env)->ReleaseStringUTFChars(env, jval, utf);
+                }
+                (*env)->DeleteLocalRef(env, jval);
+            }
+        }
         (*env)->DeleteLocalRef(env, act_cls);
     }
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
@@ -1194,6 +1230,7 @@ static uint8_t g_pad_lt, g_pad_rt;
 static int16_t g_pad_lx, g_pad_ly, g_pad_rx, g_pad_ry;
 
 extern _Atomic uint64_t g_ogd_skills_visible_ms;
+extern _Atomic uint64_t g_ogd_hud_visible_ms;
 
 __attribute__((visibility("hidden"))) int ogd_get_buf_width(void)
 {
@@ -1645,11 +1682,38 @@ void android_main(struct android_app *app)
         int vmouse = atomic_load_explicit(&g_vmouse_on, memory_order_acquire);
         int ui_active = ogd_skills_ui_visible();
         int need_tick = vmouse || (g_touch_park_ms != 0ull) || (ui_active && (g_lstick_held_dir != 0 || g_pad_stick_dpad != 0));
-        int rc = ALooper_pollOnce(need_tick ? 16 : -1, NULL, &events, (void **)&source);
+        int rc = ALooper_pollOnce(need_tick ? 16 : 250, NULL, &events, (void **)&source);
         if (rc >= 0 && source) {
             source->process(app, source);
         }
         if (app->destroyRequested) return;
+
+        {
+            static int prev_in_game = -1;
+            static int update_resolved = 0;
+            static char prev_status[64] = "";
+            static char prev_url[256] = "";
+            uint64_t now_ms = ogd_now_ms();
+            uint64_t hud_ms = atomic_load_explicit(&g_ogd_hud_visible_ms, memory_order_acquire);
+            int in_game = (hud_ms != 0ull) && (now_ms >= hud_ms) && ((now_ms - hud_ms) < 350ull);
+            if (in_game != prev_in_game) {
+                prev_in_game = in_game;
+                ogd_imgui_set_in_game(in_game);
+            }
+            if (!update_resolved) {
+                char status[64], url[256];
+                ogd_android_call_string_method("getUpdateStatusText", status, sizeof(status));
+                ogd_android_call_string_method("getUpdateDownloadUrl", url, sizeof(url));
+                if (status[0] && (strcmp(status, prev_status) != 0 || strcmp(url, prev_url) != 0)) {
+                    snprintf(prev_status, sizeof(prev_status), "%s", status);
+                    snprintf(prev_url, sizeof(prev_url), "%s", url);
+                    ogd_imgui_set_update_status(status, url);
+                }
+                if (status[0] && strncmp(status, "Checking", 8) != 0) {
+                    update_resolved = 1;
+                }
+            }
+        }
 
         ui_active = ogd_skills_ui_visible();
         if (g_touch_park_ms != 0ull) {

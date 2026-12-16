@@ -19,6 +19,7 @@ const char *rt_data_root(void) __attribute__((weak));
 void ogd_scaling_mark_dirty(void) __attribute__((weak));
 void ogd_android_open_setup(void) __attribute__((weak));
 void ogd_android_open_crash_report(void) __attribute__((weak));
+void ogd_android_open_url(const char *url) __attribute__((weak));
 void ogd_apply_ui_font(int font_id) __attribute__((weak));
 int  ogd_vmouse_get(float *out_x, float *out_y) __attribute__((weak));
 void ogd_vmouse_set(int enabled) __attribute__((weak));
@@ -82,6 +83,11 @@ int g_fb_h = 1080;
 bool g_open = false;
 bool g_just_opened = false;
 bool g_pill_tracking = false;
+bool g_in_game = false;
+bool g_update_pill_tracking = false;
+char g_update_label[64] = "";
+char g_update_url[256] = "";
+float g_update_pill_w = 190.0f;
 bool g_popup_was_open = false;
 uint8_t g_prev_hat = 0;
 int g_active_tab = 0;
@@ -408,6 +414,44 @@ void draw_pill() {
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
+}
+
+bool draw_update_pill() {
+    bool open_url = false;
+    float w = ImGui::CalcTextSize(g_update_label).x + 36.0f;
+    if (w < 180.0f) w = 180.0f;
+    if (w > 360.0f) w = 360.0f;
+    g_update_pill_w = w;
+
+    float x = (float)g_fb_w - w - kPillX;
+    if (x < kPillX + kPillW + 16.0f) x = kPillX + kPillW + 16.0f;
+
+    ImGui::SetNextWindowPos(ImVec2(x, kPillY), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, kPillH), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav;
+    if (ImGui::Begin("##OgdUpdatePill", nullptr, flags)) {
+        const bool has_update = (g_update_url[0] != '\0');
+        ImGui::PushStyleColor(ImGuiCol_Button, has_update ? ImVec4(0.24f, 0.14f, 0.08f, 0.85f)
+                                                          : ImVec4(0.08f, 0.07f, 0.06f, 0.56f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, has_update ? ImVec4(0.36f, 0.22f, 0.12f, 0.92f)
+                                                                 : ImVec4(0.18f, 0.14f, 0.10f, 0.78f));
+        ImGui::PushStyleColor(ImGuiCol_Text, has_update ? ImVec4(1.0f, 0.94f, 0.78f, 1.0f)
+                                                        : ImVec4(0.92f, 0.84f, 0.64f, 0.88f));
+        if (ImGui::Button(g_update_label, ImVec2(w, kPillH)) && has_update) {
+            open_url = true;
+        }
+        ImGui::PopStyleColor(3);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    return open_url;
 }
 
 void draw_graphics_tab() {
@@ -810,6 +854,7 @@ void ogd_imgui_toggle(void) {
     pthread_mutex_lock(&g_lock);
     g_open = !g_open;
     g_pill_tracking = false;
+    g_update_pill_tracking = false;
     g_prev_hat = 0;
     if (g_open) {
         g_just_opened = true;
@@ -822,11 +867,26 @@ void ogd_imgui_set_open(int open) {
     pthread_mutex_lock(&g_lock);
     g_open = (open != 0);
     g_pill_tracking = false;
+    g_update_pill_tracking = false;
     g_prev_hat = 0;
     if (g_open) {
         g_just_opened = true;
         load_settings_from_ini();
     }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void ogd_imgui_set_in_game(int in_game) {
+    pthread_mutex_lock(&g_lock);
+    g_in_game = (in_game != 0);
+    if (g_in_game) g_update_pill_tracking = false;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void ogd_imgui_set_update_status(const char *label, const char *url) {
+    pthread_mutex_lock(&g_lock);
+    snprintf(g_update_label, sizeof(g_update_label), "%s", label ? label : "");
+    snprintf(g_update_url, sizeof(g_update_url), "%s", url ? url : "");
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -864,6 +924,35 @@ int ogd_imgui_on_touch(int action, int x, int y, int view_w, int view_h) {
             }
             pthread_mutex_unlock(&g_lock);
             return 1;
+        }
+        if (!g_in_game && g_update_url[0] != '\0') {
+            float uw = g_update_pill_w;
+            float ux = (float)g_fb_w - uw - kPillX;
+            bool in_update = (sx >= ux - 10.0f && sx <= ux + uw + 14.0f &&
+                              sy >= kPillY - 10.0f && sy <= kPillY + kPillH + 14.0f);
+            if (action == AMOTION_EVENT_ACTION_DOWN && in_update) {
+                g_update_pill_tracking = true;
+                pthread_mutex_unlock(&g_lock);
+                return 1;
+            }
+            if (g_update_pill_tracking) {
+                char url_copy[256] = "";
+                if (action == AMOTION_EVENT_ACTION_UP) {
+                    g_update_pill_tracking = false;
+                    if (in_update) {
+                        snprintf(url_copy, sizeof(url_copy), "%s", g_update_url);
+                    }
+                } else if (action == AMOTION_EVENT_ACTION_CANCEL) {
+                    g_update_pill_tracking = false;
+                }
+                pthread_mutex_unlock(&g_lock);
+                if (url_copy[0] && ogd_android_open_url) {
+                    ogd_android_open_url(url_copy);
+                }
+                return 1;
+            }
+        } else {
+            g_update_pill_tracking = false;
         }
         pthread_mutex_unlock(&g_lock);
         return 0;
@@ -999,17 +1088,22 @@ int ogd_imgui_build_c_frame(OgdImFrame *out_frame) {
     ImFont *active_font = (g_cfg.ui_font >= 0 && g_cfg.ui_font <= 4 && g_fonts[g_cfg.ui_font])
                               ? g_fonts[g_cfg.ui_font]
                               : nullptr;
+    char url_to_open[256] = "";
     if (active_font) ImGui::PushFont(active_font);
     if (g_open) {
         draw_menu_overlay();
     } else {
         draw_pill();
+        if (!g_in_game && g_update_label[0] != '\0' && draw_update_pill()) {
+            snprintf(url_to_open, sizeof(url_to_open), "%s", g_update_url);
+        }
     }
     if (active_font) ImGui::PopFont();
     ImGui::Render();
     ImDrawData *dd = ImGui::GetDrawData();
     if (!dd || !dd->Valid || dd->CmdListsCount <= 0 || dd->TotalVtxCount <= 0 || dd->TotalIdxCount <= 0) {
         pthread_mutex_unlock(&g_lock);
+        if (url_to_open[0] && ogd_android_open_url) ogd_android_open_url(url_to_open);
         return 0;
     }
 
@@ -1033,6 +1127,7 @@ int ogd_imgui_build_c_frame(OgdImFrame *out_frame) {
     }
     if (!g_flat_vtx || !g_flat_idx || !g_flat_cmds) {
         pthread_mutex_unlock(&g_lock);
+        if (url_to_open[0] && ogd_android_open_url) ogd_android_open_url(url_to_open);
         return 0;
     }
 
@@ -1071,6 +1166,7 @@ int ogd_imgui_build_c_frame(OgdImFrame *out_frame) {
     out_frame->disp_size_y = dd->DisplaySize.y;
 
     pthread_mutex_unlock(&g_lock);
+    if (url_to_open[0] && ogd_android_open_url) ogd_android_open_url(url_to_open);
     return cmd_cnt > 0 ? 1 : 0;
 }
 

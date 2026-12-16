@@ -17,18 +17,21 @@ import java.io.File;
 public final class OgdActivity extends NativeActivity {
     private final Handler launchClearHandler = new Handler(Looper.getMainLooper());
     private final Runnable launchClearRunnable = () -> OgdCrashReportActivity.clearLaunchStarted(this);
+    private OgdUpdateBadge updateBadge;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyImmersiveMode();
+        updateBadge = OgdUpdateBadge.createHeadless(this);
         launchClearHandler.postDelayed(launchClearRunnable, 15000L);
     }
 
     @Override
     protected void onDestroy() {
         launchClearHandler.removeCallbacks(launchClearRunnable);
+        if (updateBadge != null) updateBadge.destroy();
         super.onDestroy();
     }
 
@@ -38,6 +41,14 @@ public final class OgdActivity extends NativeActivity {
         if (hasFocus) {
             applyImmersiveMode();
         }
+    }
+
+    public String getUpdateStatusText() {
+        return updateBadge != null ? updateBadge.getStatusText() : "";
+    }
+
+    public String getUpdateDownloadUrl() {
+        return updateBadge != null ? updateBadge.getDownloadUrl() : "";
     }
 
     public String getGameRoot() {

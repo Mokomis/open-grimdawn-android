@@ -1273,3 +1273,46 @@ uint32_t rt_call(X86Ctx *ctx, uint32_t fn, int nargs, const uint32_t *args)
     ctx->esp = saved;
     return ctx->eax;
 }
+
+uint32_t ogd_fix_class_tag(uint32_t tag_g)
+{
+    if (!tag_g || tag_g < 0x10000u) return tag_g;
+    const char *s = rt_str(tag_g);
+    if (!s || s[0] != 't' || strncmp(s, "tagSkillClassName", 17) != 0) return tag_g;
+    const char *suf = s + 17;
+    char fixed[32];
+    if (suf[0] >= '1' && suf[0] <= '9' && suf[1] == '\0') {
+        snprintf(fixed, sizeof(fixed), "tagSkillClassName0%c", suf[0]);
+    } else if (suf[0] >= '1' && suf[0] <= '9' && suf[1] >= '1' && suf[1] <= '9' && suf[2] == '\0') {
+        snprintf(fixed, sizeof(fixed), "tagSkillClassName0%c0%c", suf[0], suf[1]);
+    } else if (suf[0] >= '1' && suf[0] <= '9' && suf[1] == '1' && suf[2] == '0' && suf[3] == '\0') {
+        snprintf(fixed, sizeof(fixed), "tagSkillClassName0%c10", suf[0]);
+    } else {
+        return tag_g;
+    }
+
+    static struct { char str[32]; uint32_t g; } cache[128];
+    static int ncache;
+    static HostMutex *cache_lock;
+    if (!cache_lock) cache_lock = host_mutex_new();
+    host_lock(cache_lock);
+    for (int i = 0; i < ncache; i++) {
+        if (strcmp(cache[i].str, fixed) == 0) {
+            uint32_t res = cache[i].g;
+            host_unlock(cache_lock);
+            return res;
+        }
+    }
+    uint32_t g = rt_heap_alloc(32, 1);
+    if (g) {
+        size_t len = strlen(fixed);
+        memcpy(rt_ptr(g), fixed, len + 1);
+        if (ncache < (int)(sizeof(cache) / sizeof(cache[0]))) {
+            memcpy(cache[ncache].str, fixed, len + 1);
+            cache[ncache].g = g;
+            ncache++;
+        }
+    }
+    host_unlock(cache_lock);
+    return g ? g : tag_g;
+}

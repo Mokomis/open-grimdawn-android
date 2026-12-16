@@ -14,6 +14,8 @@ void ogd_imgui_shutdown(void);
 void ogd_imgui_toggle(void);
 void ogd_imgui_set_open(int open);
 int  ogd_imgui_is_open(void);
+void ogd_imgui_set_in_game(int in_game);
+void ogd_imgui_set_update_status(const char *label, const char *url);
 
 /* Returns 1 if ImGui consumed the input event (either the top-left Menu pill or the open overlay). */
 int  ogd_imgui_on_touch(int action, int x, int y, int view_w, int view_h);

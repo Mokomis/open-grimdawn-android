@@ -427,6 +427,16 @@ void ogd_notify_skills_rendered(void)
     atomic_store_explicit(&g_ogd_skills_visible_ms, ms, memory_order_release);
 }
 
+_Atomic uint64_t g_ogd_hud_visible_ms = 0;
+
+void ogd_notify_hud_rendered(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t ms = (uint64_t)ts.tv_sec * 1000ull + (uint64_t)(ts.tv_nsec / 1000000ull);
+    atomic_store_explicit(&g_ogd_hud_visible_ms, ms, memory_order_release);
+}
+
 __attribute__((weak)) int ogd_get_buf_width(void) { return 1920; }
 __attribute__((weak)) int ogd_get_buf_height(void) { return 1080; }
 
