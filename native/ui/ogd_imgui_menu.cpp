@@ -854,8 +854,8 @@ void draw_driver_tab() {
         s_was_installed = is_installed;
     }
 
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 5.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 7.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 7.0f));
 
     const char *vk_lbl = ogd_vk_driver_label ? ogd_vk_driver_label() : "System Default";
     const char *vk_rep = ogd_vk_driver_reported ? ogd_vk_driver_reported() : "";
@@ -882,23 +882,28 @@ void draw_driver_tab() {
     }
 
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Select Driver (applies on restart)");
     const char *selected_name = "";
-    ImGui::BeginChild("##DriverList", ImVec2(0.0f, 72.0f), ImGuiChildFlags_Borders);
     for (int i = 0; i < s_driver_count; ++i) {
-        if (s_drivers[i].selected) selected_name = s_drivers[i].name;
-        char label[200];
-        snprintf(label, sizeof(label), "%s  %s##drv_%d",
-                 s_drivers[i].selected ? "[Selected]" : "[        ]",
-                 s_drivers[i].name, i);
-        if (ImGui::Selectable(label, s_drivers[i].selected, ImGuiSelectableFlags_None, ImVec2(0.0f, 24.0f))) {
-            if (ogd_android_select_driver) {
-                ogd_android_select_driver(s_drivers[i].id);
-                refresh_list();
-            }
+        if (s_drivers[i].selected) {
+            selected_name = s_drivers[i].name;
+            break;
         }
     }
-    ImGui::EndChild();
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::BeginCombo("Vulkan Driver (applies on restart)", selected_name[0] ? selected_name : "System Default")) {
+        for (int i = 0; i < s_driver_count; ++i) {
+            char label[200];
+            snprintf(label, sizeof(label), "%s##drv_%d", s_drivers[i].name, i);
+            if (ImGui::Selectable(label, s_drivers[i].selected)) {
+                if (ogd_android_select_driver) {
+                    ogd_android_select_driver(s_drivers[i].id);
+                    refresh_list();
+                }
+            }
+            if (s_drivers[i].selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
 
     bool pending_change = false;
     if (selected_name[0]) {
@@ -913,7 +918,7 @@ void draw_driver_tab() {
                            "Pending change: tap Apply & Restart Game to switch Vulkan driver.");
     }
 
-    if (ImGui::Button("Download Latest Turnip", ImVec2(270.0f, 36.0f))) {
+    if (ImGui::Button("Download Latest Turnip", ImVec2(270.0f, 42.0f))) {
         s_was_installed = false;
         if (ogd_android_download_latest_turnip) {
             ogd_android_download_latest_turnip();
@@ -923,19 +928,19 @@ void draw_driver_tab() {
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Apply & Restart Game", ImVec2(250.0f, 36.0f))) {
+    if (ImGui::Button("Apply & Restart Game", ImVec2(250.0f, 42.0f))) {
         save_settings_to_ini();
         if (ogd_shader_precompile_flush_sync) ogd_shader_precompile_flush_sync();
         g_open = false;
         if (ogd_android_restart_game) ogd_android_restart_game();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Import .zip (Setup)", ImVec2(220.0f, 36.0f))) {
+    if (ImGui::Button("Import .zip (Setup)", ImVec2(220.0f, 42.0f))) {
         g_open = false;
         if (ogd_android_open_setup) ogd_android_open_setup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Refresh", ImVec2(120.0f, 36.0f))) {
+    if (ImGui::Button("Refresh", ImVec2(120.0f, 42.0f))) {
         refresh_list();
     }
 
@@ -977,11 +982,11 @@ void draw_driver_tab() {
         }
 
         ImGui::BeginDisabled(pc_running != 0);
-        if (ImGui::Button("Precompile Shaders", ImVec2(250.0f, 36.0f))) {
+        if (ImGui::Button("Precompile Shaders", ImVec2(250.0f, 42.0f))) {
             if (ogd_shader_precompile_start) ogd_shader_precompile_start(0);
         }
         ImGui::SameLine();
-        if (ImGui::Button("Recompile All Shaders", ImVec2(270.0f, 36.0f))) {
+        if (ImGui::Button("Recompile All Shaders", ImVec2(270.0f, 42.0f))) {
             if (ogd_shader_precompile_start) ogd_shader_precompile_start(1);
         }
         ImGui::EndDisabled();
@@ -1097,7 +1102,8 @@ void draw_menu_overlay() {
     }
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
+                             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     bool open_flag = true;
     if (ImGui::Begin("OpenGrimDawn Settings", &open_flag, flags)) {
         if (!open_flag) g_open = false;
