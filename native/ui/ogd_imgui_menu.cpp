@@ -491,27 +491,12 @@ void draw_moving_progress_bar(float frac, bool running, float height, const char
 
 void draw_precompile_pill() {
     if (!ogd_shader_precompile_status) return;
-    static char s_last_done_status[192] = "";
-    static double s_done_show_until = 0.0;
+    if (!g_in_game && g_stats.draws < 80) return;
 
     int running = 0, fresh = 0;
     unsigned done = 0, total = 0, failed = 0;
-    char status[192] = "";
-    ogd_shader_precompile_status(&running, &done, &total, &failed, &fresh, status, sizeof(status));
-
-    double now = now_seconds();
-    bool show_done = false;
-    if (running) {
-        s_done_show_until = 0.0;
-    } else if (total > 0 && strncmp(status, "Compiled", 8) == 0) {
-        if (strcmp(s_last_done_status, status) != 0) {
-            snprintf(s_last_done_status, sizeof(s_last_done_status), "%s", status);
-            s_done_show_until = now + 3.5;
-        }
-        show_done = (now < s_done_show_until);
-    }
-
-    if ((!running || total == 0) && !show_done) return;
+    ogd_shader_precompile_status(&running, &done, &total, &failed, &fresh, nullptr, 0);
+    if (!running || total == 0) return;
 
     float w = fminf(460.0f, (float)g_fb_w - (kPillX + kPillW + 32.0f));
     if (w < 240.0f) w = 240.0f;
@@ -525,25 +510,18 @@ void draw_precompile_pill() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 11.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.07f, 0.06f, 0.78f));
-    ImGui::PushStyleColor(ImGuiCol_Border, running ? ImVec4(0.58f, 0.42f, 0.18f, 0.85f)
-                                                   : ImVec4(0.68f, 0.54f, 0.24f, 0.88f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.58f, 0.42f, 0.18f, 0.85f));
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
                              ImGuiWindowFlags_NoInputs;
     if (ImGui::Begin("##OgdPrecompilePill", nullptr, flags)) {
-        if (running && total > 0) {
-            float frac = (float)done / (float)total;
-            char label[96];
-            snprintf(label, sizeof(label), "%s Shaders  %u / %u (%.0f%%)",
-                     fresh ? "Recompiling" : "Compiling", done, total, frac * 100.0f);
-            draw_moving_progress_bar(frac, true, 30.0f, label);
-        } else {
-            char done_label[224];
-            snprintf(done_label, sizeof(done_label), "Shaders Ready — %s", status);
-            draw_moving_progress_bar(1.0f, false, 30.0f, done_label);
-        }
+        float frac = (float)done / (float)total;
+        char label[96];
+        snprintf(label, sizeof(label), "%s Shaders  %u / %u (%.0f%%)",
+                 fresh ? "Recompiling" : "Compiling", done, total, frac * 100.0f);
+        draw_moving_progress_bar(frac, true, 30.0f, label);
     }
     ImGui::End();
     ImGui::PopStyleColor(2);
