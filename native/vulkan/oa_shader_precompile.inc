@@ -45,14 +45,19 @@ typedef struct {
 typedef struct {
     OgdPrecompileShader *shaders;
     uint32_t shader_count;
+    uint32_t shader_cap;
     uint32_t *shader_buckets;
     OgdPrecompileRecipe *recipes;
     uint32_t recipe_count;
+    uint32_t recipe_cap;
     int fresh;
+    int full_arc;
     unsigned save_gen;
     uint8_t *store_blob;
     size_t store_blob_size;
 } OgdPrecompileWork;
+
+#include "oa_arc_precompile.inc"
 
 static const uint8_t g_ogd_recipe_magic[8] = {'O', 'G', 'D', 'R', 'E', 'C', 'P', 1};
 
@@ -76,6 +81,10 @@ static uint64_t g_pc_next_save_frame;
 
 static int g_pc_running;
 static unsigned g_pc_done, g_pc_total, g_pc_failed;
+static uint32_t g_pc_active_idx;
+static uint64_t g_pc_active_vs;
+static uint64_t g_pc_active_ps;
+static uint32_t g_pc_active_step;
 static int g_pc_fresh, g_pc_has_finished;
 static char g_pc_status_text[192];
 
@@ -438,6 +447,28 @@ static void *precompile_save_worker_fn(void *arg)
 
 static void ogd_precompile_maybe_save(uint64_t frame)
 {
+    static unsigned s_last_done = 0, s_stall_logged_done = ~0u;
+    static uint64_t s_last_change_frame = 0;
+    if (__atomic_load_n(&g_pc_running, __ATOMIC_RELAXED)) {
+        unsigned cur_done = __atomic_load_n(&g_pc_done, __ATOMIC_RELAXED);
+        if (cur_done != s_last_done) {
+            s_last_done = cur_done;
+            s_last_change_frame = frame;
+        } else if (frame >= s_last_change_frame + 600 && s_stall_logged_done != cur_done) {
+            s_stall_logged_done = cur_done;
+            rt_log("PRECOMPILE_STALL done=%u/%u idx=%u step=%u vs=%016llx ps=%016llx",
+                   cur_done, __atomic_load_n(&g_pc_total, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_pc_active_idx, __ATOMIC_RELAXED),
+                   __atomic_load_n(&g_pc_active_step, __ATOMIC_RELAXED),
+                   (unsigned long long)__atomic_load_n(&g_pc_active_vs, __ATOMIC_RELAXED),
+                   (unsigned long long)__atomic_load_n(&g_pc_active_ps, __ATOMIC_RELAXED));
+        }
+    } else {
+        s_last_done = 0;
+        s_stall_logged_done = ~0u;
+        s_last_change_frame = frame;
+    }
+
     unsigned cur = __atomic_load_n(&g_pc_dirty_gen, __ATOMIC_ACQUIRE);
     unsigned prev = g_pc_prev_dirty_gen;
     g_pc_prev_dirty_gen = cur;
@@ -472,84 +503,193 @@ static void free_precompile_work(OgdPrecompileWork *w)
     free(w);
 }
 
-static void *precompile_worker_fn(void *arg)
+enum { OGD_PC_THREADS = 4 };
+
+typedef struct {
+    OgdArcScan *scan;
+    int fresh;
+    uint32_t next_idx;
+} OgdTranslateCtx;
+
+typedef struct {
+    OgdPrecompileWork *work;
+    VkShaderModule *mods;
+    VkPipelineCache cache;
+    uint32_t *next_idx;
+    uint32_t *failed;
+    uint32_t *done_count;
+} OgdPipeCompileCtx;
+
+static void *arc_translate_shard_fn(void *arg)
 {
-    OgdPrecompileWork *w = (OgdPrecompileWork *)arg;
+    OgdTranslateCtx *ctx = (OgdTranslateCtx *)arg;
+    setpriority(PRIO_PROCESS, 0, 4);
+    for (;;) {
+        uint32_t i = __atomic_fetch_add(&ctx->next_idx, 1, __ATOMIC_RELAXED);
+        if (i >= ctx->scan->shader_count) break;
+        OgdArcShader *s = &ctx->scan->shaders[i];
+
+        uint32_t *spv = NULL;
+        uint32_t spv_bytes = 0;
+        uint64_t rid = 0;
+        int cached = ogd_spv_cache_lookup_by_hash(s->dxbc_hash, s->dxbc_size, s->is_pixel,
+                                                  &s->info, &spv, &spv_bytes, &rid);
+        if (!cached && s->dxbc) {
+            size_t words = 0;
+            char err[160];
+            if (oa_dxbc_translate(s->dxbc, s->dxbc_size, &s->info, &spv, &words, err, sizeof(err)) &&
+                spv && words > 0 && shader_bytes_valid((uint32_t)(words * 4))) {
+                spv_bytes = (uint32_t)(words * 4);
+                rid = shader_recipe_id(spv, spv_bytes);
+                pthread_mutex_lock(&g_spv_cache_lock);
+                if (ogd_spv_insert_locked(s->dxbc_hash, s->dxbc_size, s->is_pixel,
+                                          &s->info, spv, spv_bytes, rid, ctx->fresh)) {
+                    g_spv_dirty = 1;
+                }
+                pthread_mutex_unlock(&g_spv_cache_lock);
+            } else {
+                free(spv);
+                spv = NULL;
+            }
+        }
+        free(s->dxbc);
+        s->dxbc = NULL;
+        if (spv && spv_bytes > 0) {
+            s->spv = spv;
+            s->spv_bytes = spv_bytes;
+            s->spv_recipe_id = rid ? rid : shader_recipe_id(spv, spv_bytes);
+            s->translated = 1;
+        }
+        __atomic_fetch_add(&g_pc_done, 1, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+
+static int work_merge_arc_data(OgdPrecompileWork *w, OgdArcScan *scan)
+{
+    /* Grow shader capacity up to OGD_PRECOMPILE_MAX_SHADERS */
+    if (!w->shaders) {
+        w->shader_cap = OGD_PRECOMPILE_MAX_SHADERS;
+        w->shaders = calloc(w->shader_cap, sizeof(*w->shaders));
+        w->shader_buckets = calloc(OGD_PRECOMPILE_HASH_CAP, sizeof(*w->shader_buckets));
+        if (!w->shaders || !w->shader_buckets) return 0;
+    } else if (w->shader_cap < OGD_PRECOMPILE_MAX_SHADERS) {
+        OgdPrecompileShader *grown = realloc(w->shaders, OGD_PRECOMPILE_MAX_SHADERS * sizeof(*w->shaders));
+        if (!grown) return 0;
+        w->shaders = grown;
+        w->shader_cap = OGD_PRECOMPILE_MAX_SHADERS;
+    }
+
+    for (uint32_t i = 0; i < scan->shader_count; ++i) {
+        OgdArcShader *as = &scan->shaders[i];
+        if (!as->translated || !as->spv || !as->spv_recipe_id) continue;
+        if (precompile_find_shader_in_table(w->shaders, w->shader_buckets, as->spv_recipe_id) >= 0) {
+            free(as->spv);
+            as->spv = NULL;
+            continue;
+        }
+        if (w->shader_count >= w->shader_cap) {
+            free(as->spv);
+            as->spv = NULL;
+            continue;
+        }
+        uint32_t idx = w->shader_count++;
+        w->shaders[idx].shader_id = as->spv_recipe_id;
+        w->shaders[idx].spv_bytes = as->spv_bytes;
+        w->shaders[idx].is_pixel = as->is_pixel;
+        w->shaders[idx].info = as->info;
+        w->shaders[idx].spv = as->spv; /* transfer ownership */
+        as->spv = NULL;
+        precompile_insert_shader_bucket(w->shader_buckets, w->shaders[idx].shader_id, idx);
+    }
+
+    /* Deduplicate recipes by recipe_hash + OaPipelineRecipe content */
+    uint32_t *rbuckets = calloc(OGD_PRECOMPILE_HASH_CAP, sizeof(*rbuckets));
+    if (!rbuckets) return 0;
+    uint32_t rmask = OGD_PRECOMPILE_HASH_CAP - 1;
+    for (uint32_t i = 0; i < w->recipe_count; ++i) {
+        uint32_t slot = precompile_bucket_hash(w->recipes[i].recipe_hash);
+        for (uint32_t p = 0; p < OGD_PRECOMPILE_HASH_CAP; ++p) {
+            uint32_t pos = (slot + p) & rmask;
+            if (!rbuckets[pos]) { rbuckets[pos] = i + 1; break; }
+        }
+    }
+
+    if (w->recipe_cap < OGD_PRECOMPILE_MAX_RECIPES) {
+        OgdPrecompileRecipe *rgrown = realloc(w->recipes, OGD_PRECOMPILE_MAX_RECIPES * sizeof(*w->recipes));
+        if (!rgrown) { free(rbuckets); return 0; }
+        w->recipes = rgrown;
+        w->recipe_cap = OGD_PRECOMPILE_MAX_RECIPES;
+    }
+
+    uint32_t skipped_incompat = 0;
+    for (uint32_t i = 0; i < scan->pair_count; ++i) {
+        const OgdArcShader *vs = &scan->shaders[scan->pairs[i].vs_idx];
+        const OgdArcShader *ps = (scan->pairs[i].ps_idx >= 0) ? &scan->shaders[scan->pairs[i].ps_idx] : NULL;
+        if (!vs->translated || (scan->pairs[i].ps_idx >= 0 && !ps->translated)) continue;
+        if (!arc_pair_compatible(vs, ps)) {
+            ++skipped_incompat;
+            continue;
+        }
+
+        OaPipelineRecipe rec = arc_synthesize_recipe(vs, ps);
+        uint64_t rhash = shader_recipe_id(&rec, recipe_size);
+        uint32_t slot = precompile_bucket_hash(rhash);
+        uint32_t empty_pos = OGD_PRECOMPILE_HASH_CAP;
+        int dup = 0;
+        for (uint32_t p = 0; p < OGD_PRECOMPILE_HASH_CAP; ++p) {
+            uint32_t pos = (slot + p) & rmask;
+            uint32_t idx1 = rbuckets[pos];
+            if (!idx1) { empty_pos = pos; break; }
+            const OgdPrecompileRecipe *e = &w->recipes[idx1 - 1];
+            if (e->recipe_hash == rhash && memcmp(&e->recipe, &rec, recipe_size) == 0) {
+                dup = 1;
+                break;
+            }
+        }
+        if (!dup && empty_pos < OGD_PRECOMPILE_HASH_CAP && w->recipe_count < w->recipe_cap) {
+            uint32_t idx = w->recipe_count++;
+            w->recipes[idx].recipe = rec;
+            w->recipes[idx].recipe_hash = rhash;
+            rbuckets[empty_pos] = idx + 1;
+        }
+    }
+    free(rbuckets);
+    rt_log("ARC_MERGE recipes=%u skipped_incompat=%u", w->recipe_count, skipped_incompat);
+    return 1;
+}
+
+static void *pipe_compile_shard_fn(void *arg)
+{
+    OgdPipeCompileCtx *ctx = (OgdPipeCompileCtx *)arg;
+    OgdPrecompileWork *w = ctx->work;
     setpriority(PRIO_PROCESS, 0, 4);
 
-    if (w->store_blob) {
-        precompile_write_store_blob(w->store_blob, w->store_blob_size, w->save_gen);
-        free(w->store_blob);
-        w->store_blob = NULL;
-    }
-
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_MONOTONIC, &t0);
-
-    size_t seed_size = 0;
-    void *seed_data = w->fresh ? NULL : cache_read_copy(&seed_size);
-
-    VkPipelineCache local_cache = VK_NULL_HANDLE;
-    VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    ci.initialDataSize = seed_size;
-    ci.pInitialData = seed_data;
-    VkResult crc = pvkCreatePipelineCache(g_dev, &ci, NULL, &local_cache);
-    free(seed_data);
-    if (crc != VK_SUCCESS && seed_size > 0) {
-        ci.initialDataSize = 0;
-        ci.pInitialData = NULL;
-        local_cache = VK_NULL_HANDLE;
-        crc = pvkCreatePipelineCache(g_dev, &ci, NULL, &local_cache);
-    }
-
-    if (crc != VK_SUCCESS || !local_cache) {
-        precompile_set_status("Failed to create Vulkan pipeline cache");
-        free_precompile_work(w);
-        __atomic_store_n(&g_pc_running, 0, __ATOMIC_RELEASE);
-        return NULL;
-    }
-
-    VkShaderModule *mods = calloc(w->shader_count ? w->shader_count : 1, sizeof(*mods));
-    uint32_t failed = 0;
-
-    if (!mods) {
-        pvkDestroyPipelineCache(g_dev, local_cache, NULL);
-        precompile_set_status("Out of memory during shader precompile");
-        free_precompile_work(w);
-        __atomic_store_n(&g_pc_running, 0, __ATOMIC_RELEASE);
-        return NULL;
-    }
-
-    for (uint32_t i = 0; i < w->recipe_count; ++i) {
+    for (;;) {
+        uint32_t i = __atomic_fetch_add(ctx->next_idx, 1, __ATOMIC_RELAXED);
+        if (i >= w->recipe_count) break;
         const OaPipelineRecipe *recipe = &w->recipes[i].recipe;
+        __atomic_store_n(&g_pc_active_idx, i, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_pc_active_vs, recipe->vertex_shader, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_pc_active_ps, recipe->pixel_shader, __ATOMIC_RELAXED);
+
         int vs_i = precompile_find_shader_in_table(w->shaders, w->shader_buckets, recipe->vertex_shader);
         int ps_i = recipe->pixel_shader
                        ? precompile_find_shader_in_table(w->shaders, w->shader_buckets, recipe->pixel_shader)
                        : -1;
 
-        if (vs_i < 0 || (recipe->pixel_shader && ps_i < 0)) {
-            ++failed;
-            __atomic_store_n(&g_pc_failed, failed, __ATOMIC_RELEASE);
-            __atomic_store_n(&g_pc_done, i + 1, __ATOMIC_RELEASE);
+        if (vs_i < 0 || (recipe->pixel_shader && ps_i < 0) ||
+            !ctx->mods[vs_i] || (ps_i >= 0 && !ctx->mods[ps_i])) {
+            __atomic_fetch_add(ctx->failed, 1, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&g_pc_failed, 1, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&g_pc_done, 1, __ATOMIC_RELEASE);
             continue;
         }
 
-        if (!mods[vs_i])
-            mods[vs_i] = prepared_shader_module(w->shaders[vs_i].spv, w->shaders[vs_i].spv_bytes);
-        if (ps_i >= 0 && !mods[ps_i])
-            mods[ps_i] = prepared_shader_module(w->shaders[ps_i].spv, w->shaders[ps_i].spv_bytes);
-
-        if (!mods[vs_i] || (ps_i >= 0 && !mods[ps_i])) {
-            ++failed;
-            __atomic_store_n(&g_pc_failed, failed, __ATOMIC_RELEASE);
-            __atomic_store_n(&g_pc_done, i + 1, __ATOMIC_RELEASE);
-            continue;
-        }
-
-        oa_shader vs = {.module = mods[vs_i], .info = w->shaders[vs_i].info};
+        oa_shader vs = {.module = ctx->mods[vs_i], .info = w->shaders[vs_i].info};
         oa_shader ps = {0};
         if (ps_i >= 0) {
-            ps.module = mods[ps_i];
+            ps.module = ctx->mods[ps_i];
             ps.info = w->shaders[ps_i].info;
         }
 
@@ -562,7 +702,6 @@ static void *precompile_worker_fn(void *arg)
         memcpy(depth.desc, recipe->depth_state, sizeof(recipe->depth_state));
         memcpy(raster.desc, recipe->raster_state, sizeof(recipe->raster_state));
 
-        /* Map depth format to active driver's supported depth/stencil format. */
         VkFormat ds = recipe->depth_format;
         if (ds == VK_FORMAT_D24_UNORM_S8_UINT || ds == VK_FORMAT_D32_SFLOAT_S8_UINT)
             ds = g_d24s8;
@@ -585,23 +724,168 @@ static void *precompile_worker_fn(void *arg)
 
         VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
         VkPipelineLayout program = VK_NULL_HANDLE;
-        VkPipeline pipe = VK_NULL_HANDLE;
+        __atomic_store_n(&g_pc_active_step, 1, __ATOMIC_RELEASE);
         if (create_program_layout(&vs, key.ps, 0, &dsl, &program)) {
-            pipe = build_pipeline(&key, program, local_cache);
+            __atomic_store_n(&g_pc_active_step, 2, __ATOMIC_RELEASE);
+            VkPipeline pipe = build_pipeline(&key, program, ctx->cache);
             if (pipe) {
+                __atomic_store_n(&g_pc_active_step, 3, __ATOMIC_RELEASE);
                 pvkDestroyPipeline(g_dev, pipe, NULL);
             } else {
-                ++failed;
-                __atomic_store_n(&g_pc_failed, failed, __ATOMIC_RELEASE);
+                __atomic_fetch_add(ctx->failed, 1, __ATOMIC_RELEASE);
+                __atomic_fetch_add(&g_pc_failed, 1, __ATOMIC_RELEASE);
             }
+            __atomic_store_n(&g_pc_active_step, 4, __ATOMIC_RELEASE);
             pvkDestroyPipelineLayout(g_dev, program, NULL);
+            __atomic_store_n(&g_pc_active_step, 5, __ATOMIC_RELEASE);
             pvkDestroyDescriptorSetLayout(g_dev, dsl, NULL);
         } else {
-            ++failed;
-            __atomic_store_n(&g_pc_failed, failed, __ATOMIC_RELEASE);
+            __atomic_fetch_add(ctx->failed, 1, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&g_pc_failed, 1, __ATOMIC_RELEASE);
         }
+        __atomic_store_n(&g_pc_active_step, 0, __ATOMIC_RELEASE);
 
-        __atomic_store_n(&g_pc_done, i + 1, __ATOMIC_RELEASE);
+        __atomic_fetch_add(&g_pc_done, 1, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+
+static void *precompile_worker_fn(void *arg)
+{
+    OgdPrecompileWork *w = (OgdPrecompileWork *)arg;
+    setpriority(PRIO_PROCESS, 0, 4);
+
+    if (w->store_blob) {
+        precompile_write_store_blob(w->store_blob, w->store_blob_size, w->save_gen);
+        free(w->store_blob);
+        w->store_blob = NULL;
+    }
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    uint32_t translated_shaders = 0;
+    if (w->full_arc) {
+        const char *root = getenv("OGD_GAME_ROOT");
+        char arc_path[2048];
+        if (root && *root &&
+            snprintf(arc_path, sizeof(arc_path), "%s/resources/Shaders.arc", root) > 0) {
+            OgdArcScan scan;
+            precompile_set_status("Scanning Shaders.arc...");
+            if (arc_scan_shaders_file(arc_path, &scan) && scan.shader_count > 0) {
+                translated_shaders = scan.shader_count;
+                __atomic_store_n(&g_pc_total, scan.shader_count + scan.pair_count + w->recipe_count, __ATOMIC_RELEASE);
+                precompile_set_status(w->fresh ? "Rebuilding shader SPIR-V cache..." : "Translating shaders from Shaders.arc...");
+
+                OgdTranslateCtx tctx = {.scan = &scan, .fresh = w->fresh, .next_idx = 0};
+                pthread_t tth[OGD_PC_THREADS];
+                int t_launched = 0;
+                for (int t = 0; t < OGD_PC_THREADS; ++t) {
+                    if (pthread_create(&tth[t], NULL, arc_translate_shard_fn, &tctx) == 0)
+                        ++t_launched;
+                    else
+                        break;
+                }
+                if (t_launched == 0) {
+                    arc_translate_shard_fn(&tctx);
+                } else {
+                    for (int t = 0; t < t_launched; ++t)
+                        pthread_join(tth[t], NULL);
+                }
+                ogd_spv_cache_save();
+                work_merge_arc_data(w, &scan);
+            }
+            free_arc_scan(&scan);
+        }
+    }
+
+    uint32_t base_done = __atomic_load_n(&g_pc_done, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_pc_total, base_done + w->recipe_count, __ATOMIC_RELEASE);
+
+    if (w->recipe_count == 0) {
+        precompile_set_status("No shader recipes or Shaders.arc found");
+        free_precompile_work(w);
+        __atomic_store_n(&g_pc_running, 0, __ATOMIC_RELEASE);
+        return NULL;
+    }
+
+    precompile_set_status(w->fresh ? "Recompiling all shaders..." : "Compiling Vulkan pipelines...");
+
+    size_t seed_size = 0;
+    void *seed_data = w->fresh ? NULL : cache_read_copy(&seed_size);
+
+    /* Use one private VkPipelineCache per shard thread and merge at the end so
+     * concurrent vkCreateGraphicsPipelines calls do not contend on g_pcache. */
+    uint32_t nt = OGD_PC_THREADS;
+    VkPipelineCache caches[OGD_PC_THREADS];
+    memset(caches, 0, sizeof(caches));
+    uint32_t caches_ok = 0;
+    for (uint32_t t = 0; t < nt; ++t) {
+        VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        ci.initialDataSize = seed_size;
+        ci.pInitialData = seed_data;
+        VkResult crc = pvkCreatePipelineCache(g_dev, &ci, NULL, &caches[t]);
+        if (crc != VK_SUCCESS && seed_size > 0) {
+            ci.initialDataSize = 0;
+            ci.pInitialData = NULL;
+            caches[t] = VK_NULL_HANDLE;
+            crc = pvkCreatePipelineCache(g_dev, &ci, NULL, &caches[t]);
+        }
+        if (crc == VK_SUCCESS && caches[t]) ++caches_ok;
+        else break;
+    }
+    free(seed_data);
+
+    if (caches_ok == 0) {
+        precompile_set_status("Failed to create Vulkan pipeline cache");
+        free_precompile_work(w);
+        __atomic_store_n(&g_pc_running, 0, __ATOMIC_RELEASE);
+        return NULL;
+    }
+    nt = caches_ok;
+
+    VkShaderModule *mods = calloc(w->shader_count ? w->shader_count : 1, sizeof(*mods));
+    if (!mods) {
+        for (uint32_t t = 0; t < nt; ++t) pvkDestroyPipelineCache(g_dev, caches[t], NULL);
+        precompile_set_status("Out of memory during shader precompile");
+        free_precompile_work(w);
+        __atomic_store_n(&g_pc_running, 0, __ATOMIC_RELEASE);
+        return NULL;
+    }
+
+    for (uint32_t i = 0; i < w->shader_count; ++i) {
+        if (w->shaders[i].spv && w->shaders[i].spv_bytes) {
+            mods[i] = prepared_shader_module(w->shaders[i].spv, w->shaders[i].spv_bytes);
+        }
+    }
+
+    uint32_t pipe_next = 0;
+    uint32_t failed = 0;
+    OgdPipeCompileCtx pctx[OGD_PC_THREADS];
+    pthread_t pth[OGD_PC_THREADS];
+    uint32_t p_launched = 0;
+    for (uint32_t t = 0; t < nt; ++t) {
+        pctx[t].work = w;
+        pctx[t].mods = mods;
+        pctx[t].cache = caches[t];
+        pctx[t].next_idx = &pipe_next;
+        pctx[t].failed = &failed;
+        pctx[t].done_count = NULL;
+        if (pthread_create(&pth[t], NULL, pipe_compile_shard_fn, &pctx[t]) == 0)
+            ++p_launched;
+        else
+            break;
+    }
+    if (p_launched == 0) {
+        pctx[0].work = w;
+        pctx[0].mods = mods;
+        pctx[0].cache = caches[0];
+        pctx[0].next_idx = &pipe_next;
+        pctx[0].failed = &failed;
+        pipe_compile_shard_fn(&pctx[0]);
+    } else {
+        for (uint32_t t = 0; t < p_launched; ++t)
+            pthread_join(pth[t], NULL);
     }
 
     for (uint32_t i = 0; i < w->shader_count; ++i) {
@@ -609,14 +893,19 @@ static void *precompile_worker_fn(void *arg)
     }
     free(mods);
 
-    pipeline_cache_merge_and_save(local_cache, w->fresh);
-    pvkDestroyPipelineCache(g_dev, local_cache, NULL);
+    if (nt > 1) {
+        pvkMergePipelineCaches(g_dev, caches[0], nt - 1, &caches[1]);
+        for (uint32_t t = 1; t < nt; ++t)
+            pvkDestroyPipelineCache(g_dev, caches[t], NULL);
+    }
+    pipeline_cache_merge_and_save(caches[0], w->fresh);
+    pvkDestroyPipelineCache(g_dev, caches[0], NULL);
 
     clock_gettime(CLOCK_MONOTONIC, &t1);
     double secs = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9;
     if (secs < 0.0) secs = 0.0;
 
-    unsigned compiled = w->recipe_count - failed;
+    unsigned compiled = (w->recipe_count >= failed) ? (w->recipe_count - failed) : 0;
     size_t cache_bytes = pipeline_cache_size_bytes();
     char msg[192];
     if (failed > 0) {
@@ -629,15 +918,16 @@ static void *precompile_worker_fn(void *arg)
     precompile_set_status(msg);
     __atomic_store_n(&g_pc_has_finished, 1, __ATOMIC_RELEASE);
 
-    rt_log("SHADER_PRECOMPILE done=%u failed=%u fresh=%d ms=%llu cache_bytes=%zu",
-           compiled, failed, w->fresh, (unsigned long long)(secs * 1000.0), cache_bytes);
+    rt_log("SHADER_PRECOMPILE done=%u failed=%u shaders=%u fresh=%d full=%d ms=%llu cache_bytes=%zu",
+           compiled, failed, translated_shaders ? translated_shaders : w->shader_count,
+           w->fresh, w->full_arc, (unsigned long long)(secs * 1000.0), cache_bytes);
 
     free_precompile_work(w);
     __atomic_store_n(&g_pc_running, 0, __ATOMIC_RELEASE);
     return NULL;
 }
 
-int ogd_shader_precompile_start(int fresh)
+static int ogd_shader_precompile_start_ex(int fresh, int full_arc)
 {
     if (!g_dev) {
         precompile_set_status("Vulkan device not ready");
@@ -649,24 +939,26 @@ int ogd_shader_precompile_start(int fresh)
     pthread_mutex_lock(&g_pc_store_lock);
     uint32_t sc = g_pc_shader_count;
     uint32_t rc = g_pc_recipe_count;
-    if (rc == 0 || sc == 0) {
+    if (!full_arc && (rc == 0 || sc == 0)) {
         pthread_mutex_unlock(&g_pc_store_lock);
         __atomic_store_n(&g_pc_done, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_pc_total, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_pc_failed, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g_pc_fresh, fresh ? 1 : 0, __ATOMIC_RELEASE);
-        precompile_set_status("No shader recipes recorded yet — load a world first");
+        precompile_set_status("No shader recipes recorded yet");
         __atomic_store_n(&g_pc_running, 0, __ATOMIC_RELEASE);
         return 0;
     }
 
     OgdPrecompileWork *w = calloc(1, sizeof(*w));
-    if (w) {
+    if (w && sc > 0 && rc > 0) {
+        w->shader_cap = sc;
         w->shaders = calloc(sc, sizeof(*w->shaders));
         w->shader_buckets = malloc(sizeof(g_pc_shader_buckets));
+        w->recipe_cap = rc;
         w->recipes = malloc((size_t)rc * sizeof(*w->recipes));
     }
-    if (!w || !w->shaders || !w->shader_buckets || !w->recipes) {
+    if (!w || (sc > 0 && rc > 0 && (!w->shaders || !w->shader_buckets || !w->recipes))) {
         pthread_mutex_unlock(&g_pc_store_lock);
         free_precompile_work(w);
         precompile_set_status("Out of memory starting shader precompile");
@@ -674,26 +966,28 @@ int ogd_shader_precompile_start(int fresh)
         return 0;
     }
 
-    w->shader_count = sc;
-    w->recipe_count = rc;
     w->fresh = fresh ? 1 : 0;
-    memcpy(w->shader_buckets, g_pc_shader_buckets, sizeof(g_pc_shader_buckets));
-    memcpy(w->recipes, g_pc_recipes, (size_t)rc * sizeof(*w->recipes));
-
+    w->full_arc = full_arc ? 1 : 0;
     int alloc_ok = 1;
-    for (uint32_t i = 0; i < sc; ++i) {
-        w->shaders[i] = g_pc_shaders[i];
-        w->shaders[i].spv = malloc(g_pc_shaders[i].spv_bytes);
-        if (!w->shaders[i].spv) {
-            alloc_ok = 0;
-            w->shader_count = i;
-            break;
+    if (sc > 0 && rc > 0) {
+        w->shader_count = sc;
+        w->recipe_count = rc;
+        memcpy(w->shader_buckets, g_pc_shader_buckets, sizeof(g_pc_shader_buckets));
+        memcpy(w->recipes, g_pc_recipes, (size_t)rc * sizeof(*w->recipes));
+        for (uint32_t i = 0; i < sc; ++i) {
+            w->shaders[i] = g_pc_shaders[i];
+            w->shaders[i].spv = malloc(g_pc_shaders[i].spv_bytes);
+            if (!w->shaders[i].spv) {
+                alloc_ok = 0;
+                w->shader_count = i;
+                break;
+            }
+            memcpy(w->shaders[i].spv, g_pc_shaders[i].spv, g_pc_shaders[i].spv_bytes);
         }
-        memcpy(w->shaders[i].spv, g_pc_shaders[i].spv, g_pc_shaders[i].spv_bytes);
-    }
-    if (alloc_ok && g_pc_store_path[0] &&
-        __atomic_load_n(&g_pc_saved_gen, __ATOMIC_ACQUIRE) != g_pc_dirty_gen) {
-        w->store_blob = precompile_serialize_locked(&w->store_blob_size, &w->save_gen);
+        if (alloc_ok && g_pc_store_path[0] &&
+            __atomic_load_n(&g_pc_saved_gen, __ATOMIC_ACQUIRE) != g_pc_dirty_gen) {
+            w->store_blob = precompile_serialize_locked(&w->store_blob_size, &w->save_gen);
+        }
     }
     pthread_mutex_unlock(&g_pc_store_lock);
 
@@ -705,7 +999,7 @@ int ogd_shader_precompile_start(int fresh)
     }
 
     __atomic_store_n(&g_pc_done, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_pc_total, rc, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_pc_total, full_arc ? 1800u : rc, __ATOMIC_RELEASE);
     __atomic_store_n(&g_pc_failed, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_pc_fresh, fresh ? 1 : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_pc_has_finished, 0, __ATOMIC_RELEASE);
@@ -724,6 +1018,11 @@ int ogd_shader_precompile_start(int fresh)
     precompile_set_status("Failed to launch shader precompile thread");
     __atomic_store_n(&g_pc_running, 0, __ATOMIC_RELEASE);
     return 0;
+}
+
+int ogd_shader_precompile_start(int fresh)
+{
+    return ogd_shader_precompile_start_ex(fresh, 1);
 }
 
 void ogd_shader_precompile_flush_sync(void)
@@ -750,13 +1049,24 @@ static void ogd_precompile_init(void)
         int len = snprintf(g_pc_store_path, sizeof(g_pc_store_path), "%s/shader-recipes-v1.bin", root);
         if (len <= 0 || (size_t)len >= sizeof(g_pc_store_path))
             g_pc_store_path[0] = '\0';
+        int slen = snprintf(g_spv_cache_path, sizeof(g_spv_cache_path), "%s/dxbc-spirv-cache-v1.bin", root);
+        if (slen <= 0 || (size_t)slen >= sizeof(g_spv_cache_path))
+            g_spv_cache_path[0] = '\0';
     }
+    ogd_spv_cache_load();
     precompile_load_store();
 
     unsigned rc = __atomic_load_n(&g_pc_recipe_count, __ATOMIC_RELAXED);
-    if (rc > 0 && !ogd_safe_vulkan() && (ogd_precompile_on_startup() || !pipeline_cache_exists())) {
-        rt_log("SHADER_PRECOMPILE startup_trigger recipes=%u cache_exists=%d", rc, pipeline_cache_exists());
-        ogd_shader_precompile_start(0);
+    int need_full = !ogd_spv_cache_exists() || !pipeline_cache_exists();
+    if (!ogd_safe_vulkan()) {
+        if (need_full) {
+            rt_log("SHADER_PRECOMPILE startup_trigger full_arc=1 spv_exists=%d cache_exists=%d",
+                   ogd_spv_cache_exists(), pipeline_cache_exists());
+            ogd_shader_precompile_start_ex(0, 1);
+        } else if (rc > 0 && ogd_precompile_on_startup()) {
+            rt_log("SHADER_PRECOMPILE startup_trigger recipes=%u cache_exists=1", rc);
+            ogd_shader_precompile_start_ex(0, 0);
+        }
     }
 }
 

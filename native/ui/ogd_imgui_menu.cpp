@@ -960,11 +960,7 @@ void draw_driver_tab() {
         }
 
         ImGui::BeginDisabled(pc_running != 0);
-        if (ImGui::Button("Precompile Shaders", ImVec2(250.0f, 42.0f))) {
-            if (ogd_shader_precompile_start) ogd_shader_precompile_start(0);
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Recompile All Shaders", ImVec2(270.0f, 42.0f))) {
+        if (ImGui::Button("Precompile Shaders", ImVec2(270.0f, 42.0f))) {
             if (ogd_shader_precompile_start) ogd_shader_precompile_start(1);
         }
         ImGui::EndDisabled();

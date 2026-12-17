@@ -46,16 +46,17 @@
 /* ---- logging ---- */
 static FILE *g_log;
 static CRITICAL_SECTION g_lock;
+static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
 static void logf_(const char *fmt, ...) {
     va_list a;
     if (!g_log) return;
-    EnterCriticalSection(&g_lock);
+    pthread_mutex_lock(&g_log_lock);
     va_start(a, fmt);
     vfprintf(g_log, fmt, a);
     va_end(a);
     fputc('\n', g_log);
     fflush(g_log);
-    LeaveCriticalSection(&g_lock);
+    pthread_mutex_unlock(&g_log_lock);
 }
 
 #include "oa_vk_entry_points.inc"

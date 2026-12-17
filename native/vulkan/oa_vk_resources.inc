@@ -576,6 +576,8 @@ static VkShaderModule shader_module_for(oa_shader *s, int use_regions, int use_m
 }
 
 static uint64_t g_shaders_created;
+static int ogd_spv_cache_lookup(const void *dxbc, size_t size, int is_pixel,
+                                oa_shader_info *out_info, uint32_t **out_spv, size_t *out_words);
 
 enum { OA_SHADER_DEDUP_CAP = 4096 };
 static struct {
@@ -614,7 +616,8 @@ static HRESULT create_shader(const void *code, SIZE_T size, oa_shader **out, int
     size_t words = 0;
     char err[200];
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    if (!oa_dxbc_translate(code, size, &s->info, &spv, &words, err, sizeof(err))) {
+    if (!ogd_spv_cache_lookup(code, size, kind == K_PS, &s->info, &spv, &words) &&
+        !oa_dxbc_translate(code, size, &s->info, &spv, &words, err, sizeof(err))) {
         logf_("shader translate failed: %s", err);
         free(s);
         return E_FAIL_;
