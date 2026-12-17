@@ -1047,7 +1047,7 @@ static void ogd_ensure_android_options(const char *root)
     if (!fp) {
         fp = fopen(path, "wb");
         if (fp) {
-            fputs("cloudSaving = false\ngamepadSupport = true\nuiScale = 1\nmaxResourceThreads = 4\n", fp);
+            fputs("cloudSaving = false\ngamepadSupport = true\nuiScale = 1\nmaxResourceThreads = 4\nsetupComplete = true\n", fp);
             fclose(fp);
         }
         return;

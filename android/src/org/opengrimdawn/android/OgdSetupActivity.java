@@ -65,6 +65,7 @@ public final class OgdSetupActivity extends Activity {
 
     private static final String DIR_MIME = DocumentsContract.Document.MIME_TYPE_DIR;
     private static final String SAVE_REL_PATH = "Users/GrimDawn/Documents/My Games/Grim Dawn/save";
+    private static final String OPTIONS_REL_PATH = "Users/GrimDawn/Documents/My Games/Grim Dawn/Settings/options.txt";
 
     static final String PREFS_NAME = "ogd_prefs";
     static final String PREF_GAME_ROOT = "game_root";
@@ -168,6 +169,7 @@ public final class OgdSetupActivity extends Activity {
     private Uri queuedDriverZipUri;
     private String queuedDriverZipName = "";
     private boolean precompileShaders = true;
+    private String uiScaleChoice = "1";
     private int installProgressPermille;
     private String installStatusText = "";
     private boolean installFinished;
@@ -396,6 +398,7 @@ public final class OgdSetupActivity extends Activity {
         }
 
         precompileShaders = readPrecompileSetting(selectedRoot);
+        uiScaleChoice = readUiScaleSetting(selectedRoot);
     }
 
     private void buildShellLayout() {
@@ -465,7 +468,7 @@ public final class OgdSetupActivity extends Activity {
             case STEP_STORAGE: stepName = "Step 2 of 6 \u2014 Install Location"; break;
             case STEP_FOLDERS: stepName = "Step 3 of 6 \u2014 Select Game & DLC Folders"; break;
             case STEP_DRIVER:  stepName = "Step 4 of 6 \u2014 Vulkan GPU Driver"; break;
-            case STEP_SHADERS: stepName = "Step 5 of 6 \u2014 Shader Precompilation"; break;
+            case STEP_SHADERS: stepName = "Step 5 of 6 \u2014 UI Scale & Shaders"; break;
             default:           stepName = "Step 6 of 6 \u2014 Review & Install"; break;
         }
         headerTitleView.setText("Open Grim Dawn \u2014 Setup Wizard");
@@ -802,11 +805,20 @@ public final class OgdSetupActivity extends Activity {
     }
 
     private void renderStepShaders() {
-        TextView intro = makeInfoCard(
-                "OpenGrimDawn can precompile all 2,310 game shaders upfront from Shaders.arc on first launch so gameplay stays free of shader stutter.\n"
-                        + "Typical first-time duration on Odin: ~15s on Turnip v32 or ~41s on Qualcomm System Default (cached per GPU driver).");
-        stepContainer.addView(intro);
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "In-Game UI Scale (1080p Handhelds)", 2));
+        addUiScaleButtons(stepContainer, uiScaleChoice, scale -> {
+            uiScaleChoice = scale;
+            renderUi();
+        });
+        TextView uiNote = makeInfoCard(
+                "Sets Grim Dawn's in-game HUD/text scale from first launch (" + describeUiScale(uiScaleChoice)
+                        + "). Adjustable anytime in Grim Dawn Options \u2192 UI.");
+        LinearLayout.LayoutParams uilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uilp.topMargin = OgdDialogs.dp(this, 6);
+        stepContainer.addView(uiNote, uilp);
 
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Shader Precompilation", 10));
         Button toggleBtn = new Button(this);
         toggleBtn.setText((precompileShaders ? "[\u2713] " : "[  ] ")
                 + "Precompile all game shaders on first launch (Recommended)");
@@ -817,15 +829,15 @@ public final class OgdSetupActivity extends Activity {
         });
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = OgdDialogs.dp(this, 14);
+        tlp.topMargin = OgdDialogs.dp(this, 6);
         stepContainer.addView(toggleBtn, tlp);
 
         TextView note = makeInfoCard(precompileShaders
-                ? "Will write precompile_shaders = 1 to scaling.ini. Shaders will compile automatically on first boot (you can also re-run anytime from L3+R3 \u2192 Driver)."
-                : "Will write precompile_shaders = 0 to scaling.ini. You can compile all shaders manually later from the L3+R3 \u2192 Driver tab.");
+                ? "Compiles all 2,310 shaders upfront on first boot (~15s Turnip / ~41s Qualcomm) so gameplay stays stutter-free."
+                : "Writes precompile_shaders = 0 to scaling.ini. You can compile all shaders manually anytime in L3+R3 \u2192 Driver.");
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        nlp.topMargin = OgdDialogs.dp(this, 10);
+        nlp.topMargin = OgdDialogs.dp(this, 6);
         stepContainer.addView(note, nlp);
 
         addWizardBackNextFooter(true);
@@ -855,6 +867,7 @@ public final class OgdSetupActivity extends Activity {
         }
         sum.append('\n');
         sum.append("Vulkan Driver: ").append(describeQueuedDriver()).append('\n');
+        sum.append("In-Game UI Scale: ").append(describeUiScale(uiScaleChoice)).append('\n');
         sum.append("Shader Precompilation: ").append(precompileShaders ? "On (first launch)" : "Off (manual in-game)");
         if (queuedSaveTreeUri != null) {
             sum.append('\n').append("Save Restore: ").append(queuedSaveSummary);
@@ -1140,6 +1153,23 @@ public final class OgdSetupActivity extends Activity {
         LinearLayout.LayoutParams idl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f);
         idl.leftMargin = gap;
         drvRow.addView(impDrvBtn, idl);
+
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "In-Game UI Scale (1080p Handhelds)", 10));
+        String curScale = readUiScaleSetting(selectedRoot);
+        addUiScaleButtons(stepContainer, curScale, scale -> {
+            try {
+                writeUiScaleSetting(selectedRoot, scale);
+                uiScaleChoice = scale;
+                renderUi();
+                if (manageStatusView != null) {
+                    manageStatusView.setText("In-game UI Scale set to " + describeUiScale(scale) + ".");
+                }
+            } catch (IOException ex) {
+                if (manageStatusView != null) {
+                    manageStatusView.setText("Failed to update options.txt: " + ex.getMessage());
+                }
+            }
+        });
 
         addSpacer(footerRow);
         Button playBtn = new Button(this);
@@ -1502,6 +1532,7 @@ public final class OgdSetupActivity extends Activity {
                 /* Phase 4: Persist config & paths */
                 updateInstallProgress(990, "Saving configuration...");
                 writePrecompileSetting(targetRoot, precompileShaders);
+                writeUiScaleSetting(targetRoot, uiScaleChoice);
                 selectedRoot = targetRoot;
                 saveGameRoot(this, targetRoot);
                 saveEditionId(this, selectedEdition.id());
@@ -1828,25 +1859,121 @@ public final class OgdSetupActivity extends Activity {
     private static void writePrecompileSetting(File root, boolean enabled) throws IOException {
         if (root == null) return;
         if (!root.exists()) root.mkdirs();
-        File ini = new File(root, "scaling.ini");
+        updateIniKeys(new File(root, "scaling.ini"),
+                new String[]{"precompile_shaders"},
+                new String[]{enabled ? "1" : "0"});
+    }
+
+    private interface UiScaleListener {
+        void onSelected(String scale);
+    }
+
+    private void addUiScaleButtons(LinearLayout parent, String currentScale, UiScaleListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = OgdDialogs.dp(this, 6);
+        parent.addView(row, rlp);
+
+        String[] scales = {"0.5", "0.75", "1"};
+        String[] labels = {"Standard (PC)", "Large", "Extra Large (Recommended)"};
+        int gap = OgdDialogs.dp(this, 8);
+        for (int i = 0; i < scales.length; ++i) {
+            final String sc = scales[i];
+            Button btn = new Button(this);
+            btn.setText(labels[i]);
+            OgdDialogs.styleChoiceButton(btn, sc.equals(currentScale));
+            btn.setEnabled(!busy);
+            btn.setOnClickListener(v -> listener.onSelected(sc));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, i == 2 ? 1.15f : 0.92f);
+            if (i > 0) blp.leftMargin = gap;
+            row.addView(btn, blp);
+        }
+    }
+
+    private static String describeUiScale(String scale) {
+        if ("0.5".equals(scale)) return "Standard (0.5x)";
+        if ("0.75".equals(scale)) return "Large (0.75x)";
+        return "Extra Large (1.0x Recommended)";
+    }
+
+    private static String normalizeUiScale(String val) {
+        try {
+            double d = Double.parseDouble(val.trim());
+            if (d <= 0.6) return "0.5";
+            if (d <= 0.85) return "0.75";
+            return "1";
+        } catch (Exception ignored) {
+            return "1";
+        }
+    }
+
+    private static String readUiScaleSetting(File root) {
+        if (root == null) return "1";
+        File ini = new File(root, OPTIONS_REL_PATH);
+        if (!ini.isFile()) return "1";
+        String foundScale = null;
+        boolean setupComplete = true;
+        try {
+            String raw = readTextFile(ini);
+            for (String line : raw.split("\r?\n")) {
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String k = line.substring(0, eq).trim();
+                String v = line.substring(eq + 1).trim();
+                if ("uiScale".equalsIgnoreCase(k)) {
+                    foundScale = v;
+                } else if ("setupComplete".equalsIgnoreCase(k) && "false".equalsIgnoreCase(v)) {
+                    setupComplete = false;
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        if (!setupComplete || foundScale == null) return "1";
+        return normalizeUiScale(foundScale);
+    }
+
+    private static void writeUiScaleSetting(File root, String uiScale) throws IOException {
+        if (root == null) return;
+        updateIniKeys(new File(root, OPTIONS_REL_PATH),
+                new String[]{"uiScale", "setupComplete", "cloudSaving", "gamepadSupport", "maxResourceThreads"},
+                new String[]{uiScale, "true", "false", "true", "4"});
+    }
+
+    private static void updateIniKeys(File ini, String[] keys, String[] values) throws IOException {
+        File parent = ini.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        boolean[] seen = new boolean[keys.length];
         List<String> outLines = new ArrayList<>();
-        boolean updated = false;
         if (ini.isFile()) {
             String raw = readTextFile(ini);
             for (String line : raw.split("\r?\n")) {
-                String trimmed = line.trim();
-                if (trimmed.isEmpty()) continue;
+                if (line.trim().isEmpty()) continue;
                 int eq = line.indexOf('=');
-                if (eq > 0 && "precompile_shaders".equalsIgnoreCase(line.substring(0, eq).trim())) {
-                    outLines.add("precompile_shaders = " + (enabled ? "1" : "0"));
-                    updated = true;
+                int matched = -1;
+                if (eq > 0) {
+                    String k = line.substring(0, eq).trim();
+                    for (int i = 0; i < keys.length; ++i) {
+                        if (keys[i].equalsIgnoreCase(k)) {
+                            matched = i;
+                            break;
+                        }
+                    }
+                }
+                if (matched >= 0) {
+                    if (!seen[matched]) {
+                        outLines.add(keys[matched] + " = " + values[matched]);
+                        seen[matched] = true;
+                    }
                 } else {
                     outLines.add(line);
                 }
             }
         }
-        if (!updated) {
-            outLines.add("precompile_shaders = " + (enabled ? "1" : "0"));
+        for (int i = 0; i < keys.length; ++i) {
+            if (!seen[i]) outLines.add(keys[i] + " = " + values[i]);
         }
         StringBuilder sb = new StringBuilder();
         for (String l : outLines) sb.append(l).append('\n');
