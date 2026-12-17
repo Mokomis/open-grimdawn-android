@@ -245,7 +245,7 @@ static void ogd_spv_cache_load(void)
     size_t payload_size = 0;
     if (fread(&hdr, sizeof(hdr), 1, f) == 1 &&
         memcmp(hdr.magic, g_ogd_spv_magic, sizeof(hdr.magic)) == 0 &&
-        hdr.version == 1 && hdr.count <= OGD_SPV_CACHE_MAX_LOAD) {
+        hdr.version == 2 && hdr.count <= OGD_SPV_CACHE_MAX_LOAD) {
         struct stat st;
         if (fstat(fileno(f), &st) == 0 &&
             st.st_size >= (off_t)sizeof(hdr) &&
@@ -333,7 +333,7 @@ static void ogd_spv_cache_save(void)
     OgdSpvDiskHeader hdr;
     memset(&hdr, 0, sizeof(hdr));
     memcpy(hdr.magic, g_ogd_spv_magic, sizeof(hdr.magic));
-    hdr.version = 1;
+    hdr.version = 2;
     hdr.count = cnt;
     hdr.checksum = shader_recipe_id(buf + sizeof(OgdSpvDiskHeader), payload);
     memcpy(buf, &hdr, sizeof(hdr));

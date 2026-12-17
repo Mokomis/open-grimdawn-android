@@ -25,7 +25,7 @@ enum {
 enum { G_RoundEven = 2, G_Trunc = 3, G_FAbs = 4, G_SAbs = 5, G_Floor = 8, G_Ceil = 9, G_Fract = 10, G_Sin = 13, G_Cos = 14, G_Exp2 = 29, G_Log2 = 30, G_Sqrt = 31, G_InverseSqrt = 32, G_FMin = 37, G_UMin = 38, G_SMin = 39, G_FMax = 40, G_UMax = 41, G_SMax = 42, G_FClamp = 43, G_NMin = 79, G_NMax = 80, G_NClamp = 81 };
 /* Storage classes, decorations, builtins */
 enum { SC_UniformConstant = 0, SC_Input = 1, SC_Uniform = 2, SC_Output = 3, SC_Function = 7, SC_PushConstant = 9 };
-enum { D_Block = 2, D_ArrayStride = 6, D_BuiltIn = 11, D_NoPerspective = 13, D_Flat = 14, D_Centroid = 16, D_Location = 30, D_Binding = 33, D_DescriptorSet = 34, D_Offset = 35 };
+enum { D_Block = 2, D_ArrayStride = 6, D_BuiltIn = 11, D_NoPerspective = 13, D_Flat = 14, D_Invariant = 15, D_Centroid = 16, D_Location = 30, D_Binding = 33, D_DescriptorSet = 34, D_Offset = 35 };
 enum { B_Position = 0, B_ClipDistance = 3, B_FragCoord = 15, B_FragDepth = 22 };
 
 /* SM4 opcodes */
@@ -588,6 +588,7 @@ static void dcl_output(ctx *c, uint32_t op) {
     c->out_vars[reg] = declare_var(c, c->vec4[K_FLOAT], SC_Output);
     if (sys == 1) {
         ins(&c->annot, OpDecorate, 3, c->out_vars[reg], U(D_BuiltIn), U(B_Position));
+        ins(&c->annot, OpDecorate, 2, c->out_vars[reg], U(D_Invariant));
         c->pos_out_var = c->out_vars[reg];
     }
     else if (sys) fail(c, "unsupported output system value %u", sys);
@@ -954,9 +955,10 @@ static void instruction(ctx *c) {
     case S_DCL_TEMPS: {
         uint32_t n = next_word(c), i;
         if (n > 256) { fail(c, "%u temps", n); break; }
+        uint32_t zero = splat(c, K_FLOAT, 0);
         for (i = c->ntemps; i < n; i++) {
             c->temps[i] = id(c);
-            ins(&c->vars, OpVariable, 3, ptr_t(c, SC_Function, t4), c->temps[i], U(SC_Function));
+            ins(&c->vars, OpVariable, 4, ptr_t(c, SC_Function, t4), c->temps[i], U(SC_Function), zero);
         }
         c->ntemps = n;
         break;

@@ -627,8 +627,8 @@ static int prepare_draw(oa_context *c, UINT n, UINT first, INT base, int is_inde
     if (c->stencil_ref != c->set_stencil) { pvkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, c->stencil_ref); c->set_stencil = c->stencil_ref; }
     if (memcmp(c->blend_factor, c->set_blend, 16)) { pvkCmdSetBlendConstants(cmd, c->blend_factor); memcpy(c->set_blend, c->blend_factor, 16); }
     {
-        VkBuffer bufs[4];
-        VkDeviceSize offs[4], strides[4];
+        VkBuffer bufs[5];
+        VkDeviceSize offs[5], strides[5];
         int changed = 0;
         for (i = 0; i < 4; i++) {
             oa_buffer *b = c->vb[i];
@@ -644,11 +644,15 @@ static int prepare_draw(oa_context *c, UINT n, UINT first, INT base, int is_inde
             }
             if (bufs[i] != c->set_vb[i] || offs[i] != c->set_off[i] || strides[i] != c->set_stride[i]) changed = 1;
         }
+        bufs[4] = g_zero_ubo.buf;
+        offs[4] = 0;
+        strides[4] = 0;
+        if (bufs[4] != c->set_vb[4] || offs[4] != c->set_off[4] || strides[4] != c->set_stride[4]) changed = 1;
         if (changed) {
             /* No sizes: VK_WHOLE_SIZE in pSizes needs maintenance5, which isn't enabled.
                Mesa drivers can treat it as a literal size and read past the buffer. */
             oa_vk_prep_stage = 4;
-            pvkCmdBindVertexBuffers2(cmd, 0, 4, bufs, offs, NULL, strides);
+            pvkCmdBindVertexBuffers2(cmd, 0, 5, bufs, offs, NULL, strides);
             g_c_vb++;
             memcpy(c->set_vb, bufs, sizeof(bufs));
             memcpy(c->set_off, offs, sizeof(offs));

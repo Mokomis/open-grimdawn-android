@@ -1049,7 +1049,7 @@ static void ogd_precompile_init(void)
         int len = snprintf(g_pc_store_path, sizeof(g_pc_store_path), "%s/shader-recipes-v1.bin", root);
         if (len <= 0 || (size_t)len >= sizeof(g_pc_store_path))
             g_pc_store_path[0] = '\0';
-        int slen = snprintf(g_spv_cache_path, sizeof(g_spv_cache_path), "%s/dxbc-spirv-cache-v1.bin", root);
+        int slen = snprintf(g_spv_cache_path, sizeof(g_spv_cache_path), "%s/dxbc-spirv-cache-v2.bin", root);
         if (slen <= 0 || (size_t)slen >= sizeof(g_spv_cache_path))
             g_spv_cache_path[0] = '\0';
     }

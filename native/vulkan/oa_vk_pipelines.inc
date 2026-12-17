@@ -169,7 +169,23 @@ static VkPipeline build_pipeline(const pipe_key *k, VkPipelineLayout layout, VkP
                 break;
             }
         }
-        if (!found && in->sysval == 0) logf_("vertex shader input %s%u has no layout element", in->name, in->semantic_index);
+        if (!found && in->sysval == 0) {
+            logf_("vertex shader input %s%u has no layout element", in->name, in->semantic_index);
+            if (na < 32) {
+                va[na].location = in->reg;
+                va[na].binding = 4;
+                va[na].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+                va[na].offset = 0;
+                na++;
+                if (!(seen & (1u << 4)) && nb < 16) {
+                    seen |= 1u << 4;
+                    vb[nb].binding = 4;
+                    vb[nb].stride = 0;
+                    vb[nb].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+                    nb++;
+                }
+            }
+        }
     }
     vi.vertexBindingDescriptionCount = nb;
     vi.pVertexBindingDescriptions = vb;

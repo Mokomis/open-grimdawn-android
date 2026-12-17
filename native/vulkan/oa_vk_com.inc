@@ -164,8 +164,8 @@ typedef struct {
     VkRect2D set_scissor;
     uint32_t set_stencil;
     float set_blend[4];
-    VkBuffer set_vb[4];
-    VkDeviceSize set_off[4], set_stride[4];
+    VkBuffer set_vb[5];
+    VkDeviceSize set_off[5], set_stride[5];
     VkBuffer set_ib;
     uint32_t set_ib_off, set_ib_type;
     VkPipelineLayout set_layout;
