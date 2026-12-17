@@ -346,7 +346,7 @@ static HRESULT create_texture(const uint32_t *desc, const oa_init *init, oa_tex 
         LARGE_INTEGER u0, u1;
         QueryPerformanceCounter(&u0);
         int queued=0;
-        if (texture_upload_mode && init && !t->is_depth && bytes <= OA_UPLOAD_LIMIT) {
+        if (texture_upload_mode && (!init || (!t->is_depth && bytes <= OA_UPLOAD_LIMIT))) {
             pthread_mutex_lock(&texture_upload_lock);
             OaTextureUpload *slot=texture_upload_acquire((uint32_t)bytes);
             if (slot) {

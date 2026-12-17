@@ -4,7 +4,7 @@
 #include <pthread.h>
 #include <unistd.h>
 
-enum { OA_CACHE_LIMIT = 16 * 1024 * 1024 };
+enum { OA_CACHE_LIMIT = 32 * 1024 * 1024 };
 typedef struct {
     uint8_t magic[8];
     uint32_t size;
@@ -89,7 +89,7 @@ static void pipeline_cache_init(void)
     extern int ogd_safe_vulkan(void);
     int safe_vk = ogd_safe_vulkan();
     VkPipelineCacheCreateInfo info = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    const char *root = getenv("OA_OFFLINE_ROOT");
+    const char *root = getenv("OGD_GAME_ROOT");
     if (root && *root) {
         int len = snprintf(cache_path, sizeof cache_path, "%s/vulkan-pipeline-cache-v1.bin", root);
         if (len <= 0 || (size_t)len >= sizeof cache_path) cache_path[0] = '\0';
