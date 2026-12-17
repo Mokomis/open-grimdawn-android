@@ -459,38 +459,91 @@ void draw_pill() {
     ImGui::PopStyleVar(2);
 }
 
+void draw_moving_progress_bar(float frac, bool running, float height, const char *overlay) {
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    ImVec4 fill_col = running ? ImVec4(0.72f, 0.48f, 0.14f, 0.94f)
+                              : ImVec4(0.46f, 0.38f, 0.16f, 0.92f);
+    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, fill_col);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.16f, 0.13f, 0.10f, 0.88f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.91f, 0.76f, 1.0f));
+    ImGui::ProgressBar(running ? frac : 1.0f, ImVec2(-1.0f, height), overlay);
+    ImGui::PopStyleColor(3);
+
+    if (running) {
+        ImVec2 bmin = ImGui::GetItemRectMin();
+        ImVec2 bmax = ImGui::GetItemRectMax();
+        float bw = bmax.x - bmin.x - 4.0f;
+        if (bw > 24.0f) {
+            float pulse_w = fminf(72.0f, bw * 0.25f);
+            float phase = fmodf((float)now_seconds() * 1.1f, 1.0f);
+            float cx = bmin.x + 2.0f + phase * (bw + pulse_w) - pulse_w;
+            float hx0 = fmaxf(bmin.x + 2.0f, cx);
+            float hx1 = fminf(bmax.x - 2.0f, cx + pulse_w);
+            if (hx1 > hx0) {
+                ImGui::GetWindowDrawList()->AddRectFilled(
+                    ImVec2(hx0, bmin.y + 1.0f), ImVec2(hx1, bmax.y - 1.0f),
+                    IM_COL32(255, 224, 150, 72), 4.0f);
+            }
+        }
+    }
+}
+
 void draw_precompile_pill() {
     if (!ogd_shader_precompile_status) return;
+    static char s_last_done_status[192] = "";
+    static double s_done_show_until = 0.0;
+
     int running = 0, fresh = 0;
     unsigned done = 0, total = 0, failed = 0;
-    ogd_shader_precompile_status(&running, &done, &total, &failed, &fresh, nullptr, 0);
-    if (!running || total == 0) return;
+    char status[192] = "";
+    ogd_shader_precompile_status(&running, &done, &total, &failed, &fresh, status, sizeof(status));
 
-    float x = kPillX + kPillW + 14.0f;
-    float w = 320.0f;
-    if (x + w > (float)g_fb_w - 16.0f) w = fmaxf(180.0f, (float)g_fb_w - x - 16.0f);
+    double now = now_seconds();
+    bool show_done = false;
+    if (running) {
+        s_done_show_until = 0.0;
+    } else if (total > 0 && strncmp(status, "Compiled", 8) == 0) {
+        if (strcmp(s_last_done_status, status) != 0) {
+            snprintf(s_last_done_status, sizeof(s_last_done_status), "%s", status);
+            s_done_show_until = now + 3.5;
+        }
+        show_done = (now < s_done_show_until);
+    }
+
+    if ((!running || total == 0) && !show_done) return;
+
+    float w = fminf(460.0f, (float)g_fb_w - (kPillX + kPillW + 32.0f));
+    if (w < 240.0f) w = 240.0f;
+    float x = ((float)g_fb_w - w) * 0.5f;
+    float min_x = kPillX + kPillW + 14.0f;
+    if (x < min_x) x = min_x;
+    float h = 54.0f;
 
     ImGui::SetNextWindowPos(ImVec2(x, kPillY), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(w, kPillH), ImGuiCond_Always);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 9.0f));
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 11.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.07f, 0.06f, 0.72f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.48f, 0.36f, 0.18f, 0.78f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.07f, 0.06f, 0.78f));
+    ImGui::PushStyleColor(ImGuiCol_Border, running ? ImVec4(0.58f, 0.42f, 0.18f, 0.85f)
+                                                   : ImVec4(0.68f, 0.54f, 0.24f, 0.88f));
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
                              ImGuiWindowFlags_NoInputs;
     if (ImGui::Begin("##OgdPrecompilePill", nullptr, flags)) {
-        float frac = (float)done / (float)total;
-        char label[64];
-        snprintf(label, sizeof(label), "%s Shaders  %u / %u",
-                 fresh ? "Recompiling" : "Compiling", done, total);
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.68f, 0.46f, 0.16f, 0.92f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.16f, 0.13f, 0.10f, 0.85f));
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.88f, 0.68f, 1.0f));
-        ImGui::ProgressBar(frac, ImVec2(-1.0f, 26.0f), label);
-        ImGui::PopStyleColor(3);
+        if (running && total > 0) {
+            float frac = (float)done / (float)total;
+            char label[96];
+            snprintf(label, sizeof(label), "%s Shaders  %u / %u (%.0f%%)",
+                     fresh ? "Recompiling" : "Compiling", done, total, frac * 100.0f);
+            draw_moving_progress_bar(frac, true, 30.0f, label);
+        } else {
+            char done_label[224];
+            snprintf(done_label, sizeof(done_label), "Shaders Ready — %s", status);
+            draw_moving_progress_bar(1.0f, false, 30.0f, done_label);
+        }
     }
     ImGui::End();
     ImGui::PopStyleColor(2);
@@ -801,10 +854,12 @@ void draw_driver_tab() {
         s_was_installed = is_installed;
     }
 
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 5.0f));
+
     const char *vk_lbl = ogd_vk_driver_label ? ogd_vk_driver_label() : "System Default";
     const char *vk_rep = ogd_vk_driver_reported ? ogd_vk_driver_reported() : "";
-    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Active Vulkan Driver");
-    ImGui::Text("Running Driver: %s", vk_lbl);
+    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Active Vulkan Driver: %s", vk_lbl);
     if (vk_rep && vk_rep[0]) {
         char flat_info[256];
         size_t o = 0;
@@ -829,19 +884,21 @@ void draw_driver_tab() {
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Select Driver (applies on restart)");
     const char *selected_name = "";
+    ImGui::BeginChild("##DriverList", ImVec2(0.0f, 72.0f), ImGuiChildFlags_Borders);
     for (int i = 0; i < s_driver_count; ++i) {
         if (s_drivers[i].selected) selected_name = s_drivers[i].name;
         char label[200];
         snprintf(label, sizeof(label), "%s  %s##drv_%d",
                  s_drivers[i].selected ? "[Selected]" : "[        ]",
                  s_drivers[i].name, i);
-        if (ImGui::Selectable(label, s_drivers[i].selected, ImGuiSelectableFlags_None, ImVec2(0.0f, 34.0f))) {
+        if (ImGui::Selectable(label, s_drivers[i].selected, ImGuiSelectableFlags_None, ImVec2(0.0f, 24.0f))) {
             if (ogd_android_select_driver) {
                 ogd_android_select_driver(s_drivers[i].id);
                 refresh_list();
             }
         }
     }
+    ImGui::EndChild();
 
     bool pending_change = false;
     if (selected_name[0]) {
@@ -852,13 +909,11 @@ void draw_driver_tab() {
         }
     }
     if (pending_change) {
-        ImGui::Spacing();
         ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.30f, 1.0f),
                            "Pending change: tap Apply & Restart Game to switch Vulkan driver.");
     }
 
-    ImGui::Spacing();
-    if (ImGui::Button("Download Latest Turnip", ImVec2(270.0f, 48.0f))) {
+    if (ImGui::Button("Download Latest Turnip", ImVec2(270.0f, 36.0f))) {
         s_was_installed = false;
         if (ogd_android_download_latest_turnip) {
             ogd_android_download_latest_turnip();
@@ -868,24 +923,23 @@ void draw_driver_tab() {
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Apply & Restart Game", ImVec2(250.0f, 48.0f))) {
+    if (ImGui::Button("Apply & Restart Game", ImVec2(250.0f, 36.0f))) {
         save_settings_to_ini();
         if (ogd_shader_precompile_flush_sync) ogd_shader_precompile_flush_sync();
         g_open = false;
         if (ogd_android_restart_game) ogd_android_restart_game();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Import .zip (Setup)", ImVec2(220.0f, 48.0f))) {
+    if (ImGui::Button("Import .zip (Setup)", ImVec2(220.0f, 36.0f))) {
         g_open = false;
         if (ogd_android_open_setup) ogd_android_open_setup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Refresh", ImVec2(120.0f, 48.0f))) {
+    if (ImGui::Button("Refresh", ImVec2(120.0f, 36.0f))) {
         refresh_list();
     }
 
     if (s_dl_status[0]) {
-        ImGui::Spacing();
         ImVec4 col(0.92f, 0.74f, 0.36f, 1.0f);
         if (strncmp(s_dl_status, "Installed", 9) == 0) {
             col = ImVec4(0.42f, 0.90f, 0.48f, 1.0f);
@@ -897,7 +951,6 @@ void draw_driver_tab() {
         ImGui::PopStyleColor();
     }
 
-    ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Shader Cache & Precompilation");
     {
@@ -924,26 +977,30 @@ void draw_driver_tab() {
         }
 
         ImGui::BeginDisabled(pc_running != 0);
-        if (ImGui::Button("Precompile Shaders", ImVec2(250.0f, 46.0f))) {
+        if (ImGui::Button("Precompile Shaders", ImVec2(250.0f, 36.0f))) {
             if (ogd_shader_precompile_start) ogd_shader_precompile_start(0);
         }
         ImGui::SameLine();
-        if (ImGui::Button("Recompile All Shaders", ImVec2(270.0f, 46.0f))) {
+        if (ImGui::Button("Recompile All Shaders", ImVec2(270.0f, 36.0f))) {
             if (ogd_shader_precompile_start) ogd_shader_precompile_start(1);
         }
         ImGui::EndDisabled();
 
-        if (pc_running && pc_total > 0) {
-            float frac = (float)pc_done / (float)pc_total;
-            char overlay[64];
-            snprintf(overlay, sizeof(overlay), "%u / %u (%.0f%%)", pc_done, pc_total, frac * 100.0f);
-            ImGui::ProgressBar(frac, ImVec2(-1.0f, 26.0f), overlay);
-        }
-        if (pc_status[0]) {
+        if (pc_running != 0 || pc_total > 0) {
+            float frac = (pc_total > 0) ? ((float)pc_done / (float)pc_total) : 0.0f;
+            char overlay[224];
+            if (pc_running) {
+                snprintf(overlay, sizeof(overlay), "%s: %u / %u (%.0f%%)",
+                         pc_fresh ? "Recompiling" : "Compiling", pc_done, pc_total, frac * 100.0f);
+            } else if (pc_status[0]) {
+                snprintf(overlay, sizeof(overlay), "%s", pc_status);
+            } else {
+                snprintf(overlay, sizeof(overlay), "Ready: %u / %u (100%%)", pc_done, pc_total);
+            }
+            draw_moving_progress_bar(frac, pc_running != 0, 28.0f, overlay);
+        } else if (pc_status[0]) {
             ImVec4 st_col(0.92f, 0.74f, 0.36f, 1.0f);
-            if (!pc_running && strncmp(pc_status, "Compiled", 8) == 0) {
-                st_col = ImVec4(0.42f, 0.90f, 0.48f, 1.0f);
-            } else if (strstr(pc_status, "Failed") != nullptr || strstr(pc_status, "Out of memory") != nullptr) {
+            if (strstr(pc_status, "Failed") != nullptr || strstr(pc_status, "Out of memory") != nullptr) {
                 st_col = ImVec4(0.95f, 0.38f, 0.35f, 1.0f);
             }
             ImGui::PushStyleColor(ImGuiCol_Text, st_col);
@@ -951,6 +1008,7 @@ void draw_driver_tab() {
             ImGui::PopStyleColor();
         }
     }
+    ImGui::PopStyleVar(2);
 }
 
 void draw_system_dlc_tab() {
