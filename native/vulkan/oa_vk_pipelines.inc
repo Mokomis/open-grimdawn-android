@@ -285,6 +285,19 @@ static VkPipeline build_pipeline(const pipe_key *k, VkPipelineLayout layout, VkP
 
 extern int oa_fast_draw_preparation;
 
+enum { OA_CANON_PIPE_CAP = 4096 };
+typedef struct {
+    OaPipelineRecipe recipe;
+    uint64_t recipe_hash;
+    uint64_t vs_iface, ps_iface;
+    uint32_t use_regions, use_motion;
+    const prog_entry *program;
+    VkPipeline pipeline;
+    int used;
+} canon_pipe_entry;
+static canon_pipe_entry g_canon_pipes[OA_CANON_PIPE_CAP];
+static uint32_t g_canon_pipes_n, g_pipes_vk_built;
+
 static VkPipeline get_pipeline(oa_context *c, const pipe_key *k, int fast) {
     if (fast && c->selected_pipe && !memcmp(&c->selected_pipe->k, k, sizeof(*k))) {
         static int seen;
@@ -301,9 +314,62 @@ static VkPipeline get_pipeline(oa_context *c, const pipe_key *k, int fast) {
     }
     if (g_pipes_n + 1 >= g_pipes_cap) { logf_("pipeline table full"); return VK_NULL_HANDLE; }
     g_pipes[i].k = *k;
+
+    int can_canon = (k->vs && k->vs->recipe_id != 0);
+    OaPipelineRecipe canon_rec;
+    uint64_t canon_hash = 0;
+    uint64_t vs_iface = 0, ps_iface = 0;
+    uint32_t c_empty = OA_CANON_PIPE_CAP;
+    if (can_canon) {
+        canon_rec = describe_pipeline(k);
+        canon_hash = shader_recipe_id(&canon_rec, recipe_size);
+        vs_iface = k->vs->recipe_interface_id;
+        ps_iface = k->ps ? k->ps->recipe_interface_id : 0;
+        uint64_t key_mix = canon_hash ^ ((uint64_t)k->use_regions << 48) ^ ((uint64_t)k->use_motion << 40);
+        uint32_t cm = OA_CANON_PIPE_CAP - 1;
+        uint32_t ci = (uint32_t)((key_mix ^ (key_mix >> 32)) & cm);
+        for (uint32_t probe = 0; probe < OA_CANON_PIPE_CAP; ++probe) {
+            uint32_t pos = (ci + probe) & cm;
+            if (!g_canon_pipes[pos].used) {
+                c_empty = pos;
+                break;
+            }
+            const canon_pipe_entry *ce = &g_canon_pipes[pos];
+            if (ce->recipe_hash == canon_hash &&
+                ce->use_regions == k->use_regions &&
+                ce->use_motion == k->use_motion &&
+                ce->vs_iface == vs_iface &&
+                ce->ps_iface == ps_iface &&
+                memcmp(&ce->recipe, &canon_rec, recipe_size) == 0) {
+                g_pipes[i].program = ce->program;
+                g_pipes[i].p = ce->pipeline;
+                c->selected_pipe = &g_pipes[i];
+                g_pipes[i].used = 1;
+                g_pipes_n++;
+                return g_pipes[i].p;
+            }
+        }
+    }
+
     g_pipes[i].program = program_of(k->vs, k->ps, (int)k->use_motion);
     g_pipes[i].p = get_prepared_pipeline(k, g_pipes[i].program->layout);
-    if (g_pipes[i].p) ogd_precompile_record_pipeline(k);
+    if (g_pipes[i].p) {
+        __atomic_fetch_add(&g_pipes_vk_built, 1, __ATOMIC_RELAXED);
+        ogd_precompile_record_pipeline(k);
+        if (can_canon && c_empty < OA_CANON_PIPE_CAP && g_canon_pipes_n < 3072) {
+            canon_pipe_entry *ce = &g_canon_pipes[c_empty];
+            ce->recipe = canon_rec;
+            ce->recipe_hash = canon_hash;
+            ce->vs_iface = vs_iface;
+            ce->ps_iface = ps_iface;
+            ce->use_regions = k->use_regions;
+            ce->use_motion = k->use_motion;
+            ce->program = g_pipes[i].program;
+            ce->pipeline = g_pipes[i].p;
+            ce->used = 1;
+            ++g_canon_pipes_n;
+        }
+    }
     c->selected_pipe = &g_pipes[i];
     g_pipes[i].used = 1;
     g_pipes_n++;

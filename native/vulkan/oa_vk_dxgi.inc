@@ -634,7 +634,7 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     static LARGE_INTEGER hitch_prev_ret = {0};
     static int64_t hitch_prev_wait = 0;
     {
-        static uint32_t h_prev_pipes = 0;
+        static uint32_t h_prev_pipes = 0, h_prev_vk_pipes = 0;
         static uint64_t h_prev_tq = 0, h_prev_ts = 0, h_prev_tw = 0, h_prev_fo = 0;
         static uint64_t h_prev_sh = 0, h_prev_fs = 0, h_prev_fr = 0, h_prev_fr_ns = 0;
         static long h_prev_draws = 0;
@@ -645,6 +645,7 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
             ticks_to_ms = 1000.0 / (double)hfq.QuadPart;
         }
         uint32_t cur_pipes = g_pipes_n;
+        uint32_t cur_vk_pipes = __atomic_load_n(&g_pipes_vk_built, __ATOMIC_RELAXED);
         uint64_t cur_sh = __atomic_load_n(&g_shaders_created, __ATOMIC_RELAXED);
         uint64_t cur_tq = __atomic_load_n(&texture_upload_calls, __ATOMIC_RELAXED);
         uint64_t cur_ts = __atomic_load_n(&texture_upload_fallbacks, __ATOMIC_RELAXED);
@@ -669,10 +670,11 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
             double dt_ms = wait_ms + acq_ms + sub_ms + pres_ms + cpu_ms;
             if (dt_ms >= 22.0) {
                 double rd_ms = (double)(cur_fr_ns - h_prev_fr_ns) * 1e-6;
-                rt_log("HITCH frame=%llu dt=%.1fms (wait=%.1f acq=%.1f sub=%.1f pres=%.1f cpu=%.1f) pipes=+%u sh=+%llu tex_q=%llu tex_sync=%llu tex_wait=%llu fuse_open=%llu stat=%llu rd=%llu(%.1fms) draws=%ld",
+                rt_log("HITCH frame=%llu dt=%.1fms (wait=%.1f acq=%.1f sub=%.1f pres=%.1f cpu=%.1f) pipes=+%u(vk+%u) sh=+%llu tex_q=%llu tex_sync=%llu tex_wait=%llu fuse_open=%llu stat=%llu rd=%llu(%.1fms) draws=%ld",
                        (unsigned long long)g_frames_shown, dt_ms,
                        wait_ms, acq_ms, sub_ms, pres_ms, cpu_ms,
                        cur_pipes - h_prev_pipes,
+                       cur_vk_pipes - h_prev_vk_pipes,
                        (unsigned long long)(cur_sh - h_prev_sh),
                        (unsigned long long)(cur_tq - h_prev_tq),
                        (unsigned long long)(cur_ts - h_prev_ts),
@@ -684,6 +686,7 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
             }
         }
         h_prev_pipes = cur_pipes;
+        h_prev_vk_pipes = cur_vk_pipes;
         h_prev_sh = cur_sh;
         h_prev_tq = cur_tq;
         h_prev_ts = cur_ts;

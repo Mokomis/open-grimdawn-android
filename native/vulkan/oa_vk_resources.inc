@@ -577,7 +577,38 @@ static VkShaderModule shader_module_for(oa_shader *s, int use_regions, int use_m
 
 static uint64_t g_shaders_created;
 
+enum { OA_SHADER_DEDUP_CAP = 4096 };
+static struct {
+    uint64_t hash;
+    oa_shader *shader;
+} g_shader_dedup[OA_SHADER_DEDUP_CAP];
+static uint32_t g_shader_dedup_n;
+static pthread_mutex_t g_shader_dedup_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static HRESULT create_shader(const void *code, SIZE_T size, oa_shader **out, int kind) {
+    uint64_t dh = 0;
+    if (code && size > 0) {
+        dh = shader_recipe_id(code, size) ^ ((uint64_t)kind << 56) ^ (uint64_t)size;
+        if (!dh) dh = 1;
+        pthread_mutex_lock(&g_shader_dedup_lock);
+        uint32_t mask = OA_SHADER_DEDUP_CAP - 1;
+        uint32_t slot = (uint32_t)(dh & mask);
+        for (uint32_t probe = 0; probe < OA_SHADER_DEDUP_CAP; ++probe) {
+            uint32_t pos = (slot + probe) & mask;
+            if (!g_shader_dedup[pos].shader) break;
+            oa_shader *hit = g_shader_dedup[pos].shader;
+            if (g_shader_dedup[pos].hash == dh && hit->o.kind == kind &&
+                hit->dxbc_size == (uint32_t)size && hit->dxbc_copy &&
+                memcmp(hit->dxbc_copy, code, size) == 0) {
+                o_addref(&hit->o);
+                pthread_mutex_unlock(&g_shader_dedup_lock);
+                *out = hit;
+                return S_OK_;
+            }
+        }
+        pthread_mutex_unlock(&g_shader_dedup_lock);
+    }
+
     oa_shader *s = (oa_shader *)new_obj(sizeof(oa_shader), kind);
     uint32_t *spv = NULL;
     size_t words = 0;
@@ -607,6 +638,24 @@ static HRESULT create_shader(const void *code, SIZE_T size, oa_shader **out, int
         s->recipe_bytes = (uint32_t)ci.codeSize;
     } else {
         free(spv);
+    }
+    if (dh && s->dxbc_copy) {
+        pthread_mutex_lock(&g_shader_dedup_lock);
+        if (g_shader_dedup_n < 3072) {
+            uint32_t mask = OA_SHADER_DEDUP_CAP - 1;
+            uint32_t slot = (uint32_t)(dh & mask);
+            for (uint32_t probe = 0; probe < OA_SHADER_DEDUP_CAP; ++probe) {
+                uint32_t pos = (slot + probe) & mask;
+                if (!g_shader_dedup[pos].shader) {
+                    o_addref(&s->o);
+                    g_shader_dedup[pos].hash = dh;
+                    g_shader_dedup[pos].shader = s;
+                    ++g_shader_dedup_n;
+                    break;
+                }
+            }
+        }
+        pthread_mutex_unlock(&g_shader_dedup_lock);
     }
     __atomic_fetch_add(&g_shaders_created, 1, __ATOMIC_RELAXED);
     *out = s;
