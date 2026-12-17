@@ -110,7 +110,9 @@ static VkPipeline imgui_get_pipeline(VkFormat format)
         .layout = imgui_layout,
     };
     VkPipeline new_pipe = VK_NULL_HANDLE;
+    if (g_pcache) pthread_mutex_lock(&g_pcache_lock);
     VkResult rc = pvkCreateGraphicsPipelines(g_dev, g_pcache, 1, &pipe_ci, NULL, &new_pipe);
+    if (g_pcache) pthread_mutex_unlock(&g_pcache_lock);
     pvkDestroyShaderModule(g_dev, vs, NULL);
     pvkDestroyShaderModule(g_dev, ps, NULL);
     if (rc != VK_SUCCESS || !new_pipe) return VK_NULL_HANDLE;

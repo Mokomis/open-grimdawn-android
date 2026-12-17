@@ -598,10 +598,8 @@ static HRESULT create_shader(const void *code, SIZE_T size, oa_shader **out, int
     ci.codeSize = words * 4;
     ci.pCode = spv;
     if (pvkCreateShaderModule(g_dev, &ci, NULL, &s->module)) { logf_("shader module failed"); free(spv); free(s); return E_FAIL_; }
-    if (prepare_shader_variants || record_shader_variants) {
-        s->recipe_id = shader_recipe_id(spv, ci.codeSize);
-        s->recipe_interface_id = shader_recipe_id(&s->info, sizeof(s->info));
-    }
+    s->recipe_id = shader_recipe_id(spv, ci.codeSize);
+    s->recipe_interface_id = shader_recipe_id(&s->info, sizeof(s->info));
     if (keep_shader_code(ci.codeSize)) {
         s->recipe_code = spv;
         s->recipe_bytes = (uint32_t)ci.codeSize;

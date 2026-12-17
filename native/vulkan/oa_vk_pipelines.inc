@@ -273,11 +273,15 @@ static VkPipeline build_pipeline(const pipe_key *k, VkPipelineLayout layout, VkP
     ci.pColorBlendState = &cb;
     ci.pDynamicState = &dy;
     ci.layout = layout;
-    if (pvkCreateGraphicsPipelines(g_dev, cache, 1, &ci, NULL, &p)) logf_("pipeline failed");
+    if (cache == g_pcache && g_pcache) pthread_mutex_lock(&g_pcache_lock);
+    VkResult pipe_rc = pvkCreateGraphicsPipelines(g_dev, cache, 1, &ci, NULL, &p);
+    if (cache == g_pcache && g_pcache) pthread_mutex_unlock(&g_pcache_lock);
+    if (pipe_rc) logf_("pipeline failed");
     return p;
 }
 
 #include "oa_shader_preparation.inc"
+#include "oa_shader_precompile.inc"
 
 extern int oa_fast_draw_preparation;
 
@@ -299,6 +303,7 @@ static VkPipeline get_pipeline(oa_context *c, const pipe_key *k, int fast) {
     g_pipes[i].k = *k;
     g_pipes[i].program = program_of(k->vs, k->ps, (int)k->use_motion);
     g_pipes[i].p = get_prepared_pipeline(k, g_pipes[i].program->layout);
+    if (g_pipes[i].p) ogd_precompile_record_pipeline(k);
     c->selected_pipe = &g_pipes[i];
     g_pipes[i].used = 1;
     g_pipes_n++;

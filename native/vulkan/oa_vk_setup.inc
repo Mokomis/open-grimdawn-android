@@ -384,6 +384,7 @@ static int init_vulkan(void) {
         VkSemaphoreCreateInfo sc = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         pipeline_cache_init();
         start_shader_preparation();
+        ogd_precompile_init();
         cp.queueFamilyIndex = g_qfam;
         ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         ca.commandBufferCount = 1;

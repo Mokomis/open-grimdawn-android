@@ -210,10 +210,10 @@ static size_t captured_shader_bytes;
 
 static int keep_shader_code(size_t bytes)
 {
-    if (!record_shader_variants || bytes > 128 * 1024 ||
+    if (bytes > 128 * 1024 ||
         __atomic_load_n(&prepared_recipe_store_full, __ATOMIC_RELAXED))
         return 0;
-    const size_t limit = 8 * 1024 * 1024;
+    const size_t limit = 16 * 1024 * 1024;
     size_t used = __atomic_load_n(&captured_shader_bytes, __ATOMIC_RELAXED);
     while (bytes <= limit - used) {
         if (__atomic_compare_exchange_n(&captured_shader_bytes, &used, used + bytes, 1,

@@ -803,7 +803,9 @@ static VkPipeline fullscreen_pipeline_n(uint32_t count, const VkFormat *formats,
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamic;
     info.layout = layout;
+    if (g_pcache) pthread_mutex_lock(&g_pcache_lock);
     VkResult result = pvkCreateGraphicsPipelines(g_dev, g_pcache, 1, &info, NULL, &pipeline);
+    if (g_pcache) pthread_mutex_unlock(&g_pcache_lock);
     if (result != VK_SUCCESS) logf_("Fullscreen pipeline failed format=%d count=%u result=%d", formats[0], count, result);
     return result == VK_SUCCESS ? pipeline : VK_NULL_HANDLE;
 }

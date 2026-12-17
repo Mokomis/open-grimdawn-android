@@ -31,6 +31,14 @@ void ogd_android_download_latest_turnip(void) __attribute__((weak));
 void ogd_android_get_driver_download_status(char *out, size_t cap) __attribute__((weak));
 void ogd_android_restart_game(void) __attribute__((weak));
 
+int  ogd_shader_precompile_start(int fresh) __attribute__((weak));
+void ogd_shader_precompile_status(int *out_running, unsigned *out_done, unsigned *out_total,
+                                  unsigned *out_failed, int *out_fresh,
+                                  char *out_text, size_t text_cap) __attribute__((weak));
+void ogd_shader_cache_stats(unsigned *out_active_pipes, unsigned *out_recipes,
+                            unsigned *out_shaders, size_t *out_cache_bytes) __attribute__((weak));
+void ogd_shader_precompile_flush_sync(void) __attribute__((weak));
+
 float ogd_audio_get_dialogue_boost(void) __attribute__((weak));
 void  ogd_audio_set_dialogue_boost(float v) __attribute__((weak));
 float ogd_audio_get_duck_floor(void) __attribute__((weak));
@@ -79,6 +87,7 @@ struct MenuSettings {
     float duck_floor = 0.30f;
     float rolloff_scale = 1.0f;
     int sound_profile = 1;  /* 0=original, 1=handheld, 2=headphones, 3=night */
+    int precompile_shaders = 1; /* 0=manual, 1=auto on startup & driver switch */
 };
 
 struct Telemetry {
@@ -226,6 +235,8 @@ void load_settings_from_ini() {
                 cfg.sound_profile = atoi(v);
                 if (cfg.sound_profile < 0) cfg.sound_profile = 0;
                 if (cfg.sound_profile > 3) cfg.sound_profile = 3;
+            } else if (!strcasecmp(k, "precompile_shaders")) {
+                cfg.precompile_shaders = (!strcasecmp(v, "0") || !strcasecmp(v, "false") || !strcasecmp(v, "off")) ? 0 : 1;
             }
         }
         fclose(f);
@@ -268,6 +279,7 @@ void save_settings_to_ini() {
         fprintf(f, "duck_floor = %.2f\n", g_cfg.duck_floor);
         fprintf(f, "audio_rolloff = %.2f\n", g_cfg.rolloff_scale);
         fprintf(f, "sound_profile = %d\n", g_cfg.sound_profile);
+        fprintf(f, "precompile_shaders = %d\n", g_cfg.precompile_shaders ? 1 : 0);
         fclose(f);
         if (f) rename(tmp, path);
     }
@@ -444,6 +456,44 @@ void draw_pill() {
     }
     ImGui::End();
     ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+}
+
+void draw_precompile_pill() {
+    if (!ogd_shader_precompile_status) return;
+    int running = 0, fresh = 0;
+    unsigned done = 0, total = 0, failed = 0;
+    ogd_shader_precompile_status(&running, &done, &total, &failed, &fresh, nullptr, 0);
+    if (!running || total == 0) return;
+
+    float x = kPillX + kPillW + 14.0f;
+    float w = 320.0f;
+    if (x + w > (float)g_fb_w - 16.0f) w = fmaxf(180.0f, (float)g_fb_w - x - 16.0f);
+
+    ImGui::SetNextWindowPos(ImVec2(x, kPillY), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, kPillH), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 9.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.07f, 0.06f, 0.72f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.48f, 0.36f, 0.18f, 0.78f));
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
+                             ImGuiWindowFlags_NoInputs;
+    if (ImGui::Begin("##OgdPrecompilePill", nullptr, flags)) {
+        float frac = (float)done / (float)total;
+        char label[64];
+        snprintf(label, sizeof(label), "%s Shaders  %u / %u",
+                 fresh ? "Recompiling" : "Compiling", done, total);
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(0.68f, 0.46f, 0.16f, 0.92f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.16f, 0.13f, 0.10f, 0.85f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.88f, 0.68f, 1.0f));
+        ImGui::ProgressBar(frac, ImVec2(-1.0f, 26.0f), label);
+        ImGui::PopStyleColor(3);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
 }
 
@@ -756,7 +806,24 @@ void draw_driver_tab() {
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Active Vulkan Driver");
     ImGui::Text("Running Driver: %s", vk_lbl);
     if (vk_rep && vk_rep[0]) {
-        ImGui::TextWrapped("Driver Info: %s", vk_rep);
+        char flat_info[256];
+        size_t o = 0;
+        bool prev_sp = true;
+        for (size_t i = 0; vk_rep[i] && o + 1 < sizeof(flat_info); ++i) {
+            char c = vk_rep[i];
+            if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+                if (!prev_sp) {
+                    flat_info[o++] = ' ';
+                    prev_sp = true;
+                }
+            } else {
+                flat_info[o++] = c;
+                prev_sp = false;
+            }
+        }
+        while (o > 0 && flat_info[o - 1] == ' ') --o;
+        flat_info[o] = '\0';
+        ImGui::TextWrapped("Driver Info: %s", flat_info);
     }
 
     ImGui::Separator();
@@ -803,6 +870,7 @@ void draw_driver_tab() {
     ImGui::SameLine();
     if (ImGui::Button("Apply & Restart Game", ImVec2(250.0f, 48.0f))) {
         save_settings_to_ini();
+        if (ogd_shader_precompile_flush_sync) ogd_shader_precompile_flush_sync();
         g_open = false;
         if (ogd_android_restart_game) ogd_android_restart_game();
     }
@@ -827,6 +895,61 @@ void draw_driver_tab() {
         ImGui::PushStyleColor(ImGuiCol_Text, col);
         ImGui::TextWrapped("%s", s_dl_status);
         ImGui::PopStyleColor();
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Shader Cache & Precompilation");
+    {
+        unsigned active_pipes = 0, recipes = 0, shaders = 0;
+        size_t cache_bytes = 0;
+        if (ogd_shader_cache_stats) {
+            ogd_shader_cache_stats(&active_pipes, &recipes, &shaders, &cache_bytes);
+        }
+        ImGui::Text("Active Pipelines: %u   |   Recorded Recipes: %u (%u shaders)   |   Driver Cache: %zu KB",
+                    active_pipes, recipes, shaders, (cache_bytes + 1023) / 1024);
+
+        bool precompile_boot = (g_cfg.precompile_shaders != 0);
+        if (ImGui::Checkbox("Precompile Shaders on Startup (per-driver Vulkan cache)", &precompile_boot)) {
+            g_cfg.precompile_shaders = precompile_boot ? 1 : 0;
+            save_settings_to_ini();
+        }
+
+        int pc_running = 0, pc_fresh = 0;
+        unsigned pc_done = 0, pc_total = 0, pc_failed = 0;
+        char pc_status[192] = "";
+        if (ogd_shader_precompile_status) {
+            ogd_shader_precompile_status(&pc_running, &pc_done, &pc_total, &pc_failed, &pc_fresh,
+                                         pc_status, sizeof(pc_status));
+        }
+
+        ImGui::BeginDisabled(pc_running != 0);
+        if (ImGui::Button("Precompile Shaders", ImVec2(250.0f, 46.0f))) {
+            if (ogd_shader_precompile_start) ogd_shader_precompile_start(0);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Recompile All Shaders", ImVec2(270.0f, 46.0f))) {
+            if (ogd_shader_precompile_start) ogd_shader_precompile_start(1);
+        }
+        ImGui::EndDisabled();
+
+        if (pc_running && pc_total > 0) {
+            float frac = (float)pc_done / (float)pc_total;
+            char overlay[64];
+            snprintf(overlay, sizeof(overlay), "%u / %u (%.0f%%)", pc_done, pc_total, frac * 100.0f);
+            ImGui::ProgressBar(frac, ImVec2(-1.0f, 26.0f), overlay);
+        }
+        if (pc_status[0]) {
+            ImVec4 st_col(0.92f, 0.74f, 0.36f, 1.0f);
+            if (!pc_running && strncmp(pc_status, "Compiled", 8) == 0) {
+                st_col = ImVec4(0.42f, 0.90f, 0.48f, 1.0f);
+            } else if (strstr(pc_status, "Failed") != nullptr || strstr(pc_status, "Out of memory") != nullptr) {
+                st_col = ImVec4(0.95f, 0.38f, 0.35f, 1.0f);
+            }
+            ImGui::PushStyleColor(ImGuiCol_Text, st_col);
+            ImGui::TextWrapped("%s", pc_status);
+            ImGui::PopStyleColor();
+        }
     }
 }
 
@@ -1293,6 +1416,7 @@ int ogd_imgui_build_c_frame(OgdImFrame *out_frame) {
         draw_menu_overlay();
     } else {
         draw_pill();
+        draw_precompile_pill();
         if (!g_in_game && g_update_label[0] != '\0' && draw_update_pill()) {
             snprintf(url_to_open, sizeof(url_to_open), "%s", g_update_url);
         }

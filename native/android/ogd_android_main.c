@@ -562,6 +562,7 @@ void oa_perf_frame(uint64_t draws, unsigned width, unsigned height)
 
 static atomic_int g_scaling_dirty = 0;
 static atomic_int g_safe_vulkan = 0;
+static atomic_int g_precompile_shaders = 1;
 
 __attribute__((visibility("hidden"))) void ogd_scaling_mark_dirty(void)
 {
@@ -589,7 +590,7 @@ static void ogd_scaling_poll_all(int *out_up, int *out_scale, int *out_dyn,
         last_ns = now;
         int prev_up = c_up, prev_scale = c_scale, prev_dyn = c_dyn;
         int prev_oled = c_oled, prev_fps = c_fps_cap, prev_cs = c_cam_smooth, prev_mb = c_mailbox, prev_bc = c_sw_bc, prev_bh = c_sw_bc_half, prev_uf = c_ui_font;
-        int up = 0, scale = 0, dyn = 0, oled = 1, fps_cap = 60, cam_smooth = 1, mailbox = 0, sw_bc = 0, sw_bc_half = 0, ui_font = 0, safe_vk = 0;
+        int up = 0, scale = 0, dyn = 0, oled = 1, fps_cap = 60, cam_smooth = 1, mailbox = 0, sw_bc = 0, sw_bc_half = 0, ui_font = 0, safe_vk = 0, precompile = 1;
         const char *root = getenv("OGD_GAME_ROOT");
         char path[1024];
         if (root && *root) snprintf(path, sizeof(path), "%s/scaling.ini", root);
@@ -645,6 +646,9 @@ static void ogd_scaling_poll_all(int *out_up, int *out_scale, int *out_dyn,
                     ui_font = atoi(v);
                 } else if (!strcasecmp(k, "safe_vulkan")) {
                     safe_vk = atoi(v) ? 1 : 0;
+                } else if (!strcasecmp(k, "precompile_shaders")) {
+                    if (!strcasecmp(v, "0") || !strcasecmp(v, "false") || !strcasecmp(v, "off")) precompile = 0;
+                    else precompile = 1;
                 } else if (!strcasecmp(k, "dialogue_boost")) {
                     ogd_audio_set_dialogue_boost(strtof(v, NULL));
                 } else if (!strcasecmp(k, "duck_floor")) {
@@ -669,7 +673,9 @@ static void ogd_scaling_poll_all(int *out_up, int *out_scale, int *out_dyn,
         sw_bc_half = sw_bc_half ? 1 : 0;
         if (ui_font < 0 || ui_font > 4) ui_font = 0;
         safe_vk = safe_vk ? 1 : 0;
+        precompile = precompile ? 1 : 0;
         atomic_store_explicit(&g_safe_vulkan, safe_vk, memory_order_release);
+        atomic_store_explicit(&g_precompile_shaders, precompile, memory_order_release);
         c_up = up; c_scale = scale; c_dyn = dyn; c_oled = oled; c_fps_cap = fps_cap; c_cam_smooth = cam_smooth; c_mailbox = mailbox; c_sw_bc = sw_bc; c_sw_bc_half = sw_bc_half; c_ui_font = ui_font;
         if (!c_init || up != prev_up || scale != prev_scale || dyn != prev_dyn ||
             oled != prev_oled || fps_cap != prev_fps || cam_smooth != prev_cs ||
@@ -752,6 +758,12 @@ __attribute__((visibility("hidden"))) int ogd_safe_vulkan(void)
     if (env && atoi(env) != 0) return 1;
     ogd_scaling_poll_all(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
     return atomic_load_explicit(&g_safe_vulkan, memory_order_acquire) ? 1 : 0;
+}
+
+__attribute__((visibility("hidden"))) int ogd_precompile_on_startup(void)
+{
+    ogd_scaling_poll_all(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    return atomic_load_explicit(&g_precompile_shaders, memory_order_acquire) ? 1 : 0;
 }
 
 static void mkdir_p(const char *path)

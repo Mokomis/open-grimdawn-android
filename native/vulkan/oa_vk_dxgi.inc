@@ -403,6 +403,7 @@ static HRESULT COM s_get_buffer(oa_chain *s, UINT i, const GUID *iid, void **out
 }
 
 static void pipeline_cache_maybe_save(uint64_t frame);
+static void ogd_precompile_maybe_save(uint64_t frame);
 static uint64_t g_frames_shown;
 static int64_t g_t_wait, g_t_acquire, g_t_submit, g_t_qsub, g_t_qpres;
 void oa_perf_frame(uint64_t,unsigned,unsigned);
@@ -639,6 +640,7 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     if (g_frames_shown % 120 == 0) {
         if (pipeline_timing_log) fflush(pipeline_timing_log);
         pipeline_cache_maybe_save(g_frames_shown);
+        ogd_precompile_maybe_save(g_frames_shown);
         if (g_frames_shown % 600 == 0) {
             rt_log("TEXTURE_UPLOAD_COUNTS queued=%llu sync=%llu staging_bytes=%llu",
                    (unsigned long long)__atomic_load_n(&texture_upload_calls,__ATOMIC_RELAXED),
