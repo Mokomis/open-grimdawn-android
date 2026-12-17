@@ -115,6 +115,18 @@ static int tex_bound_as_srv(const oa_context *c, const oa_tex *t)
     return 0;
 }
 
+static VkImageLayout dsv_image_layout(uint32_t ro, int has_stencil) {
+    int ro_d = (ro & DSV_READ_ONLY_DEPTH) != 0;
+    int ro_s = (ro & DSV_READ_ONLY_STENCIL) != 0;
+    if (!has_stencil)
+        return ro_d ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                    : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    if (ro_d && ro_s) return VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    if (ro_d)         return VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL;
+    if (ro_s)         return VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL;
+    return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+}
+
 static void begin_rendering(oa_context *c) {
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
     VkRenderingAttachmentInfo col[8], dep = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -176,9 +188,7 @@ static void begin_rendering(oa_context *c) {
            this pass. Don't write it back, or the store races those reads. */
         const uint32_t ro = c->dsv->dsv_flags;
         oa_tex *dt = c->dsv->tex;
-        VkImageLayout dlayout = (ro & DSV_READ_ONLY_DEPTH)
-            ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-            : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkImageLayout dlayout = dsv_image_layout(ro, dt->has_stencil);
         dep.imageView = c->dsv->view;
         dep.imageLayout = dlayout;
         dep.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;

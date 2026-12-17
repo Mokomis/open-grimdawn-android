@@ -390,7 +390,7 @@ static void write_stage(desc_build *d, const oa_shader_info *i, oa_buffer **cbs,
         VkImageLayout srv_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         if (v->tex) {
             if (ctx && ctx->dsv && ctx->dsv->tex == v->tex)
-                srv_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+                srv_layout = dsv_image_layout(ctx->dsv->dsv_flags, v->tex->has_stencil);
             else if (ctx && tex_bound_as_rtv(ctx, v->tex))
                 srv_layout = VK_IMAGE_LAYOUT_GENERAL;
         }
@@ -516,7 +516,7 @@ static void flush_srv_pending_clears(oa_context *c, const oa_shader *shader, oa_
         }
         VkImageLayout want = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         if (c->dsv && c->dsv->tex == t)
-            want = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+            want = dsv_image_layout(c->dsv->dsv_flags, t->has_stencil);
         else if (tex_bound_as_rtv(c, t))
             want = VK_IMAGE_LAYOUT_GENERAL;
         if (t->layout != want) {
