@@ -404,6 +404,7 @@ static HRESULT COM s_get_buffer(oa_chain *s, UINT i, const GUID *iid, void **out
 
 static void pipeline_cache_maybe_save(uint64_t frame);
 static void ogd_precompile_maybe_save(uint64_t frame);
+__attribute__((weak)) extern uint64_t ogd_perf_fuse_opens;
 static uint64_t g_frames_shown;
 static int64_t g_t_wait, g_t_acquire, g_t_submit, g_t_qsub, g_t_qpres;
 void oa_perf_frame(uint64_t,unsigned,unsigned);
@@ -484,6 +485,7 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
         if(acquired.result!=VK_ERROR_OUT_OF_DATE_KHR)break;
     }
     QueryPerformanceCounter(&q1);
+    LARGE_INTEGER q_acq = q1;
     g_t_acquire += q1.QuadPart - q0.QuadPart;
     if(acquired.result==VK_ERROR_SURFACE_LOST_KHR){
         s->surface_lost=1;
@@ -575,7 +577,7 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     si.pCommandBuffers = &f->cmd;
     si.signalSemaphoreCount = acquired.valid?1:0;
     si.pSignalSemaphores = acquired.valid?&s->present.current->finished[idx]:NULL;
-    LARGE_INTEGER qs0, qs1, qp0, qp1;
+    LARGE_INTEGER qs0 = {0}, qs1 = {0}, qp0 = {0}, qp1 = {0};
     QueryPerformanceCounter(&q1);
     EnterCriticalSection(&g_lock);
     QueryPerformanceCounter(&qs0);
@@ -626,6 +628,56 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     if(!window_ready)usleep(16000); /* Avoid an uncapped render loop while the app has no surface. */
     QueryPerformanceCounter(&q2);
     f->submit_time_ns = q2.QuadPart;
+    static LARGE_INTEGER hitch_prev_ret = {0};
+    static int64_t hitch_prev_wait = 0;
+    {
+        static uint32_t h_prev_pipes = 0;
+        static uint64_t h_prev_tq = 0, h_prev_ts = 0, h_prev_tw = 0, h_prev_fo = 0;
+        static long h_prev_draws = 0;
+        static double ticks_to_ms = 0.0;
+        if (ticks_to_ms == 0.0) {
+            LARGE_INTEGER hfq;
+            QueryPerformanceFrequency(&hfq);
+            ticks_to_ms = 1000.0 / (double)hfq.QuadPart;
+        }
+        uint32_t cur_pipes = g_pipes_n;
+        uint64_t cur_tq = __atomic_load_n(&texture_upload_calls, __ATOMIC_RELAXED);
+        uint64_t cur_ts = __atomic_load_n(&texture_upload_fallbacks, __ATOMIC_RELAXED);
+        uint64_t cur_tw = __atomic_load_n(&texture_upload_fence_waits, __ATOMIC_RELAXED);
+        uint64_t cur_fo = (&ogd_perf_fuse_opens) ? __atomic_load_n(&ogd_perf_fuse_opens, __ATOMIC_RELAXED) : 0;
+        long cur_draws = g_n_draw;
+        if (hitch_prev_ret.QuadPart && g_frames_shown > 120) {
+            int64_t game_cpu_t = q0.QuadPart - hitch_prev_ret.QuadPart;
+            int64_t pres_tot_t = q2.QuadPart - q0.QuadPart;
+            int64_t acq_t = q_acq.QuadPart - q0.QuadPart;
+            int64_t sub_t = qs1.QuadPart - qs0.QuadPart;
+            int64_t pres_t = qp1.QuadPart - qp0.QuadPart;
+            int64_t rec_t = pres_tot_t - acq_t - sub_t - pres_t;
+            double wait_ms = (double)hitch_prev_wait * ticks_to_ms;
+            double acq_ms = (double)acq_t * ticks_to_ms;
+            double sub_ms = (double)sub_t * ticks_to_ms;
+            double pres_ms = (double)pres_t * ticks_to_ms;
+            double cpu_ms = (double)(game_cpu_t + rec_t) * ticks_to_ms;
+            double dt_ms = wait_ms + acq_ms + sub_ms + pres_ms + cpu_ms;
+            if (dt_ms >= 22.0) {
+                rt_log("HITCH frame=%llu dt=%.1fms (wait=%.1f acq=%.1f sub=%.1f pres=%.1f cpu=%.1f) pipes=+%u tex_q=%llu tex_sync=%llu tex_wait=%llu fuse_open=%llu draws=%ld",
+                       (unsigned long long)g_frames_shown, dt_ms,
+                       wait_ms, acq_ms, sub_ms, pres_ms, cpu_ms,
+                       cur_pipes - h_prev_pipes,
+                       (unsigned long long)(cur_tq - h_prev_tq),
+                       (unsigned long long)(cur_ts - h_prev_ts),
+                       (unsigned long long)(cur_tw - h_prev_tw),
+                       (unsigned long long)(cur_fo - h_prev_fo),
+                       cur_draws - h_prev_draws);
+            }
+        }
+        h_prev_pipes = cur_pipes;
+        h_prev_tq = cur_tq;
+        h_prev_ts = cur_ts;
+        h_prev_tw = cur_tw;
+        h_prev_fo = cur_fo;
+        h_prev_draws = cur_draws;
+    }
     int presented = acquired.valid && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR);
     if (presented && s->displayed_region_level != render_region_level) {
         logf_("DYNAMIC_RESOLUTION presented %ux%u time_ns=%llu ready=1 scaled_passes=%u frame=%llu step_ns=%llu",
@@ -642,9 +694,10 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
         pipeline_cache_maybe_save(g_frames_shown);
         ogd_precompile_maybe_save(g_frames_shown);
         if (g_frames_shown % 600 == 0) {
-            rt_log("TEXTURE_UPLOAD_COUNTS queued=%llu sync=%llu staging_bytes=%llu",
+            rt_log("TEXTURE_UPLOAD_COUNTS queued=%llu sync=%llu waits=%llu staging_bytes=%llu",
                    (unsigned long long)__atomic_load_n(&texture_upload_calls,__ATOMIC_RELAXED),
                    (unsigned long long)__atomic_load_n(&texture_upload_fallbacks,__ATOMIC_RELAXED),
+                   (unsigned long long)__atomic_load_n(&texture_upload_fence_waits,__ATOMIC_RELAXED),
                    (unsigned long long)__atomic_load_n(&texture_upload_staging_bytes,__ATOMIC_RELAXED));
         }
         static int nocull_checked;
@@ -690,7 +743,8 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
         QueryPerformanceCounter(&t0);
         frame_begin();
         QueryPerformanceCounter(&t1);
-        g_t_wait += t1.QuadPart - t0.QuadPart;
+        hitch_prev_wait = t1.QuadPart - t0.QuadPart;
+        g_t_wait += hitch_prev_wait;
     }
     c->pipeline_valid = 0;
     c->cache_valid = 0;
@@ -726,6 +780,7 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
             }
         }
     }
+    QueryPerformanceCounter(&hitch_prev_ret);
     return S_OK_;
 }
 static HRESULT COM s_get_desc(oa_chain*s,DXGI_SWAP_CHAIN_DESC*d){memset(d,0,sizeof(*d));d->BufferDesc.Width=s->w;d->BufferDesc.Height=s->h;d->BufferDesc.Format=s->fmt;d->SampleDesc.Count=1;d->BufferUsage=0x20;d->BufferCount=1;d->OutputWindow=s->hwnd;d->Windowed=TRUE;return S_OK_;}

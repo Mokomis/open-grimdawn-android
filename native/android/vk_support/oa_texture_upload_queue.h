@@ -3,9 +3,9 @@
 #define OA_TEXTURE_UPLOAD_QUEUE_H
 
 enum {
-    OA_UPLOAD_SMALL_SLOTS=16, OA_UPLOAD_LARGE_SLOTS=4,
+    OA_UPLOAD_SMALL_SLOTS=24, OA_UPLOAD_LARGE_SLOTS=4,
     OA_UPLOAD_SLOTS=OA_UPLOAD_SMALL_SLOTS+OA_UPLOAD_LARGE_SLOTS,
-    OA_UPLOAD_SMALL_LIMIT=4u<<20, OA_UPLOAD_LIMIT=24u<<20
+    OA_UPLOAD_SMALL_LIMIT=4u<<20, OA_UPLOAD_LIMIT=48u<<20
 };
 typedef struct {
     VkCommandPool pool;
@@ -19,13 +19,14 @@ static OaTextureUpload texture_uploads[OA_UPLOAD_SLOTS];
 static pthread_mutex_t texture_upload_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned texture_upload_next[2], texture_upload_pending;
 static int texture_upload_mode;
-static uint64_t texture_upload_calls, texture_upload_fallbacks, texture_upload_staging_bytes;
+static uint64_t texture_upload_calls, texture_upload_fallbacks, texture_upload_staging_bytes, texture_upload_fence_waits;
 
 static void texture_upload_finish(OaTextureUpload *slot, int wait)
 {
     if (!slot->image_owner) return;
     VkResult status = pvkGetFenceStatus(g_dev, slot->fence);
     if (status == VK_NOT_READY && wait) {
+        __atomic_fetch_add(&texture_upload_fence_waits, 1, __ATOMIC_RELAXED);
         status = pvkWaitForFences(g_dev, 1, &slot->fence, VK_TRUE, UINT64_MAX);
     }
     if (status == VK_NOT_READY && !wait) return;

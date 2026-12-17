@@ -109,6 +109,29 @@ static OgdMapping m_slots[OGD_MAP_MAX];
 static OgdView v_slots[OGD_VIEW_MAX];
 static pthread_mutex_t f_lock = PTHREAD_MUTEX_INITIALIZER;
 
+uint64_t ogd_perf_fuse_opens = 0;
+
+enum { OGD_NEG_CACHE_CAP = 4096 };
+static struct {
+    uint64_t h1;
+    uint64_t h2;
+} ogd_neg_cache[OGD_NEG_CACHE_CAP];
+
+static void ogd_neg_hash(const char *s, uint64_t *out_h1, uint64_t *out_h2)
+{
+    uint64_t a = UINT64_C(14695981039346656037);
+    uint64_t b = UINT64_C(0x9e3779b97f4a7c15);
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        a = (a ^ *p) * UINT64_C(1099511628211);
+        b = (b ^ (uint64_t)(*p + 0x51u)) * UINT64_C(0xbf58476d1ce4e5b9);
+        b ^= b >> 27;
+    }
+    if (!a) a = 1;
+    if (!b) b = 1;
+    *out_h1 = a;
+    *out_h2 = b;
+}
+
 static int f_lookup(uint32_t h)
 {
     if (h < OGD_F_HANDLE_BASE) return -1;
@@ -162,10 +185,43 @@ static void k_CreateFileA(X86Ctx *ctx)
     else if (disp == 2) flags |= O_CREAT | O_TRUNC;
     else if (disp == 4) flags |= O_CREAT;
     else if (disp == 5) flags |= O_TRUNC;
-    int fd = path[0] ? open(path, flags, 0644) : -1;
+
+    uint64_t nh1 = 0, nh2 = 0;
+    if (path[0]) {
+        ogd_neg_hash(path, &nh1, &nh2);
+        uint32_t slot = (uint32_t)(nh1 & (OGD_NEG_CACHE_CAP - 1));
+        pthread_mutex_lock(&f_lock);
+        if (!writable && disp == 3) {
+            if (ogd_neg_cache[slot].h1 == nh1 && ogd_neg_cache[slot].h2 == nh2) {
+                pthread_mutex_unlock(&f_lock);
+                set_err(2); /* ERROR_FILE_NOT_FOUND */
+                RET(0xFFFFFFFFu);
+                return;
+            }
+        } else if (ogd_neg_cache[slot].h1 == nh1 && ogd_neg_cache[slot].h2 == nh2) {
+            ogd_neg_cache[slot].h1 = 0;
+            ogd_neg_cache[slot].h2 = 0;
+        }
+        pthread_mutex_unlock(&f_lock);
+    }
+
+    int fd = -1;
+    if (path[0]) {
+        __atomic_fetch_add(&ogd_perf_fuse_opens, 1, __ATOMIC_RELAXED);
+        fd = open(path, flags, 0644);
+    }
     if (fd < 0) {
-        rt_log("CreateFileA(\"%s\" -> \"%s\", disp=%u) -> INVALID_HANDLE (%s)",
-               raw ? raw : "", path, disp, strerror(errno));
+        int err = errno;
+        if (!writable && disp == 3 && err == ENOENT && path[0]) {
+            uint32_t slot = (uint32_t)(nh1 & (OGD_NEG_CACHE_CAP - 1));
+            pthread_mutex_lock(&f_lock);
+            ogd_neg_cache[slot].h1 = nh1;
+            ogd_neg_cache[slot].h2 = nh2;
+            pthread_mutex_unlock(&f_lock);
+        } else {
+            rt_log("CreateFileA(\"%s\" -> \"%s\", disp=%u) -> INVALID_HANDLE (%s)",
+                   raw ? raw : "", path, disp, strerror(err));
+        }
         set_err(2); /* ERROR_FILE_NOT_FOUND */
         RET(0xFFFFFFFFu);
         return;
