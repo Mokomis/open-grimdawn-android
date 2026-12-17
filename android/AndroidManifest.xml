@@ -44,6 +44,12 @@
             android:label="Open Grim Dawn Crash Report"
             android:screenOrientation="landscape"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|layoutDirection|locale" />
+        <activity
+            android:name="org.opengrimdawn.android.OgdRelaunchActivity"
+            android:exported="false"
+            android:process=":relaunch"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
         <provider
             android:name="org.opengrimdawn.android.OgdCrashReportProvider"
             android:authorities="org.opengrimdawn.android.crashreports"

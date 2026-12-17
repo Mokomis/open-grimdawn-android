@@ -25,6 +25,11 @@ int  ogd_vmouse_get(float *out_x, float *out_y) __attribute__((weak));
 void ogd_vmouse_set(int enabled) __attribute__((weak));
 const char *ogd_vk_driver_label(void) __attribute__((weak));
 const char *ogd_vk_driver_reported(void) __attribute__((weak));
+void ogd_android_get_driver_list(char *out, size_t cap) __attribute__((weak));
+void ogd_android_select_driver(const char *id) __attribute__((weak));
+void ogd_android_download_latest_turnip(void) __attribute__((weak));
+void ogd_android_get_driver_download_status(char *out, size_t cap) __attribute__((weak));
+void ogd_android_restart_game(void) __attribute__((weak));
 
 float ogd_audio_get_dialogue_boost(void) __attribute__((weak));
 void  ogd_audio_set_dialogue_boost(float v) __attribute__((weak));
@@ -379,9 +384,9 @@ void drain_events_locked() {
                     io.AddKeyEvent(ik, ev.down != 0);
                 }
                 if (ev.down && ev.keycode == AKEYCODE_BUTTON_L1) {
-                    g_pending_tab = (g_active_tab + 3) % 4;
+                    g_pending_tab = (g_active_tab + 4) % 5;
                 } else if (ev.down && ev.keycode == AKEYCODE_BUTTON_R1) {
-                    g_pending_tab = (g_active_tab + 1) % 4;
+                    g_pending_tab = (g_active_tab + 1) % 5;
                 } else if (ev.down && (ev.keycode == AKEYCODE_BUTTON_START || ev.keycode == AKEYCODE_BACK)) {
                     g_open = false;
                 } else if (!ev.down && ev.keycode == AKEYCODE_BUTTON_B && !g_popup_was_open) {
@@ -694,6 +699,137 @@ void draw_audio_tab() {
     if (save_needed) save_settings_to_ini();
 }
 
+struct UiDriverItem {
+    char id[128];
+    char name[160];
+    bool selected;
+};
+
+void draw_driver_tab() {
+    static UiDriverItem s_drivers[16];
+    static int s_driver_count = 0;
+    static bool s_list_loaded = false;
+    static char s_dl_status[256] = "";
+    static double s_last_poll = 0.0;
+    static bool s_was_installed = false;
+
+    auto refresh_list = [&]() {
+        s_driver_count = 0;
+        if (!ogd_android_get_driver_list) return;
+        char raw[2048];
+        raw[0] = '\0';
+        ogd_android_get_driver_list(raw, sizeof(raw));
+        char *save = nullptr;
+        for (char *line = strtok_r(raw, "\n", &save);
+             line && s_driver_count < 16;
+             line = strtok_r(nullptr, "\n", &save)) {
+            char *p1 = strchr(line, '|');
+            if (!p1) continue;
+            *p1 = '\0';
+            char *p2 = strchr(p1 + 1, '|');
+            if (!p2) continue;
+            *p2 = '\0';
+            UiDriverItem &it = s_drivers[s_driver_count++];
+            snprintf(it.id, sizeof(it.id), "%s", line);
+            snprintf(it.name, sizeof(it.name), "%s", p1 + 1);
+            it.selected = (atoi(p2 + 1) != 0);
+        }
+        s_list_loaded = true;
+    };
+
+    double now = now_seconds();
+    if (!s_list_loaded) {
+        refresh_list();
+    }
+    if (ogd_android_get_driver_download_status && (now - s_last_poll) >= 0.20) {
+        s_last_poll = now;
+        ogd_android_get_driver_download_status(s_dl_status, sizeof(s_dl_status));
+        bool is_installed = (strncmp(s_dl_status, "Installed", 9) == 0);
+        if (is_installed && !s_was_installed) {
+            refresh_list();
+        }
+        s_was_installed = is_installed;
+    }
+
+    const char *vk_lbl = ogd_vk_driver_label ? ogd_vk_driver_label() : "System Default";
+    const char *vk_rep = ogd_vk_driver_reported ? ogd_vk_driver_reported() : "";
+    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Active Vulkan Driver");
+    ImGui::Text("Running Driver: %s", vk_lbl);
+    if (vk_rep && vk_rep[0]) {
+        ImGui::TextWrapped("Driver Info: %s", vk_rep);
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Select Driver (applies on restart)");
+    const char *selected_name = "";
+    for (int i = 0; i < s_driver_count; ++i) {
+        if (s_drivers[i].selected) selected_name = s_drivers[i].name;
+        char label[200];
+        snprintf(label, sizeof(label), "%s  %s##drv_%d",
+                 s_drivers[i].selected ? "[Selected]" : "[        ]",
+                 s_drivers[i].name, i);
+        if (ImGui::Selectable(label, s_drivers[i].selected, ImGuiSelectableFlags_None, ImVec2(0.0f, 34.0f))) {
+            if (ogd_android_select_driver) {
+                ogd_android_select_driver(s_drivers[i].id);
+                refresh_list();
+            }
+        }
+    }
+
+    bool pending_change = false;
+    if (selected_name[0]) {
+        if (strcmp(s_drivers[0].id, "system") == 0 && s_drivers[0].selected) {
+            pending_change = (strncmp(vk_lbl, "System Default", 14) != 0);
+        } else {
+            pending_change = (strcmp(selected_name, vk_lbl) != 0);
+        }
+    }
+    if (pending_change) {
+        ImGui::Spacing();
+        ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.30f, 1.0f),
+                           "Pending change: tap Apply & Restart Game to switch Vulkan driver.");
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Download Latest Turnip", ImVec2(270.0f, 48.0f))) {
+        s_was_installed = false;
+        if (ogd_android_download_latest_turnip) {
+            ogd_android_download_latest_turnip();
+            if (ogd_android_get_driver_download_status) {
+                ogd_android_get_driver_download_status(s_dl_status, sizeof(s_dl_status));
+            }
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Apply & Restart Game", ImVec2(250.0f, 48.0f))) {
+        save_settings_to_ini();
+        g_open = false;
+        if (ogd_android_restart_game) ogd_android_restart_game();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Import .zip (Setup)", ImVec2(220.0f, 48.0f))) {
+        g_open = false;
+        if (ogd_android_open_setup) ogd_android_open_setup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Refresh", ImVec2(120.0f, 48.0f))) {
+        refresh_list();
+    }
+
+    if (s_dl_status[0]) {
+        ImGui::Spacing();
+        ImVec4 col(0.92f, 0.74f, 0.36f, 1.0f);
+        if (strncmp(s_dl_status, "Installed", 9) == 0) {
+            col = ImVec4(0.42f, 0.90f, 0.48f, 1.0f);
+        } else if (strstr(s_dl_status, "failed") != nullptr) {
+            col = ImVec4(0.95f, 0.38f, 0.35f, 1.0f);
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, col);
+        ImGui::TextWrapped("%s", s_dl_status);
+        ImGui::PopStyleColor();
+    }
+}
+
 void draw_system_dlc_tab() {
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Renderer Telemetry");
     ImGui::Text("GPU: %s", g_stats.gpu_name);
@@ -786,8 +922,8 @@ void draw_menu_overlay() {
         if (!open_flag) g_open = false;
 
         if (ImGui::BeginTabBar("##OgdTabs")) {
-            static const char *const kTabNames[4] = {"Graphics", "Camera & Input", "Audio", "System & DLC"};
-            for (int i = 0; i < 4; ++i) {
+            static const char *const kTabNames[5] = {"Graphics", "Camera & Input", "Audio", "Driver", "System & DLC"};
+            for (int i = 0; i < 5; ++i) {
                 ImGuiTabItemFlags tf = (g_pending_tab == i) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
                 if (ImGui::BeginTabItem(kTabNames[i], nullptr, tf)) {
                     g_active_tab = i;
@@ -797,7 +933,8 @@ void draw_menu_overlay() {
                         case 0: draw_graphics_tab(); break;
                         case 1: draw_camera_input_tab(); break;
                         case 2: draw_audio_tab(); break;
-                        case 3: draw_system_dlc_tab(); break;
+                        case 3: draw_driver_tab(); break;
+                        case 4: draw_system_dlc_tab(); break;
                     }
                     ImGui::EndChild();
                     ImGui::EndTabItem();

@@ -5,6 +5,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -13,6 +14,8 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -146,8 +149,36 @@ public final class OgdDriverManager {
         return deleteRecursive(dir);
     }
 
+    public interface ProgressListener {
+        void onStatus(String status);
+    }
+
+    public static String formatDriverList(Context ctx) {
+        String selectedId = getSelectedDriverId(ctx);
+        StringBuilder sb = new StringBuilder();
+        sb.append("system|System Default (Qualcomm / Device Vulkan)|")
+          .append(selectedId.isEmpty() ? "1" : "0")
+          .append('\n');
+        for (DriverInfo d : listDrivers(ctx)) {
+            sb.append(d.id.replace('|', '_')).append('|')
+              .append(d.displayName().replace('|', ' ')).append('|')
+              .append(d.id.equals(selectedId) ? "1" : "0")
+              .append('\n');
+        }
+        return sb.toString();
+    }
+
     public static DriverInfo importZip(Context ctx, Uri uri) throws IOException {
         String fallbackName = queryDisplayName(ctx, uri);
+        try (InputStream rawIn = ctx.getContentResolver().openInputStream(uri)) {
+            if (rawIn == null) throw new IOException("Cannot open selected .zip file");
+            return importZipStream(ctx, rawIn, fallbackName);
+        }
+    }
+
+    public static DriverInfo importZipStream(Context ctx, InputStream rawIn, String fallbackName) throws IOException {
+        if (rawIn == null) throw new IOException("Cannot read driver .zip stream");
+        if (fallbackName == null) fallbackName = "";
         if (fallbackName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
             fallbackName = fallbackName.substring(0, fallbackName.length() - 4);
         }
@@ -161,9 +192,7 @@ public final class OgdDriverManager {
             String metaJsonText = null;
             List<String> soFiles = new ArrayList<>();
             byte[] buf = new byte[65536];
-            try (InputStream rawIn = ctx.getContentResolver().openInputStream(uri);
-                 ZipInputStream zin = new ZipInputStream(rawIn)) {
-                if (rawIn == null) throw new IOException("Cannot open selected .zip file");
+            try (ZipInputStream zin = new ZipInputStream(rawIn)) {
                 String canonStage = stage.getCanonicalPath() + File.separator;
                 ZipEntry entry;
                 while ((entry = zin.getNextEntry()) != null) {
@@ -267,6 +296,143 @@ public final class OgdDriverManager {
             return installed;
         } finally {
             if (stage.exists()) deleteRecursive(stage);
+        }
+    }
+
+    public static DriverInfo downloadLatestTurnip(Context ctx, ProgressListener progress) throws IOException {
+        final String apiUrl = "https://api.github.com/repos/whitebelyash/freedreno_turnip-CI/releases?per_page=5";
+        if (progress != null) progress.onStatus("Checking GitHub for latest Turnip...");
+        HttpURLConnection conn = (HttpURLConnection) new URL(apiUrl).openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(15000);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("Accept", "application/vnd.github+json");
+        conn.setRequestProperty("User-Agent", "OpenGrimDawn-Android");
+        String jsonBody;
+        try {
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new IOException("GitHub API HTTP " + code);
+            }
+            try (InputStream in = conn.getInputStream();
+                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] b = new byte[8192];
+                int r;
+                while ((r = in.read(b)) > 0) out.write(b, 0, r);
+                jsonBody = new String(out.toByteArray(), StandardCharsets.UTF_8);
+            }
+        } finally {
+            conn.disconnect();
+        }
+
+        String assetName = null;
+        String assetUrl = null;
+        try {
+            JSONArray releases = new JSONArray(jsonBody);
+            for (int i = 0; i < releases.length(); i++) {
+                JSONObject rel = releases.optJSONObject(i);
+                if (rel == null || rel.optBoolean("draft", false)) continue;
+                JSONArray assets = rel.optJSONArray("assets");
+                if (assets == null) continue;
+                String fallbackZipName = null;
+                String fallbackZipUrl = null;
+                for (int j = 0; j < assets.length(); j++) {
+                    JSONObject a = assets.optJSONObject(j);
+                    if (a == null) continue;
+                    String n = a.optString("name", "");
+                    String u = a.optString("browser_download_url", "");
+                    if (!n.toLowerCase(Locale.ROOT).endsWith(".zip") || u.isEmpty()) continue;
+                    String nl = n.toLowerCase(Locale.ROOT);
+                    if (nl.contains("mainline-turnip-v") && !nl.contains("sync")) {
+                        assetName = n;
+                        assetUrl = u;
+                        break;
+                    }
+                    if (fallbackZipUrl == null) {
+                        fallbackZipName = n;
+                        fallbackZipUrl = u;
+                    }
+                }
+                if (assetUrl == null && fallbackZipUrl != null) {
+                    assetName = fallbackZipName;
+                    assetUrl = fallbackZipUrl;
+                }
+                if (assetUrl != null) break;
+            }
+        } catch (Exception e) {
+            throw new IOException("Invalid GitHub release metadata: " + e.getMessage(), e);
+        }
+
+        if (assetUrl == null || assetName == null) {
+            throw new IOException("No Turnip .zip asset found on GitHub");
+        }
+
+        File tmpFile = File.createTempFile("turnip_dl_", ".zip", ctx.getCacheDir());
+        try {
+            HttpURLConnection dlConn = null;
+            String curUrl = assetUrl;
+            for (int hop = 0; hop < 6; hop++) {
+                dlConn = (HttpURLConnection) new URL(curUrl).openConnection();
+                dlConn.setConnectTimeout(15000);
+                dlConn.setReadTimeout(30000);
+                dlConn.setInstanceFollowRedirects(false);
+                dlConn.setRequestProperty("User-Agent", "OpenGrimDawn-Android");
+                int code = dlConn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String next = dlConn.getHeaderField("Location");
+                    dlConn.disconnect();
+                    if (next == null || next.isEmpty()) {
+                        throw new IOException("Empty redirect during Turnip download");
+                    }
+                    curUrl = next;
+                    dlConn = null;
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    dlConn.disconnect();
+                    throw new IOException("Download HTTP " + code);
+                }
+                break;
+            }
+            if (dlConn == null) {
+                throw new IOException("Too many redirects downloading Turnip");
+            }
+            try {
+                long total = dlConn.getContentLengthLong();
+                long downloaded = 0;
+                long lastReport = 0;
+                byte[] buf = new byte[65536];
+                try (InputStream in = dlConn.getInputStream();
+                     FileOutputStream fout = new FileOutputStream(tmpFile)) {
+                    int r;
+                    while ((r = in.read(buf)) > 0) {
+                        fout.write(buf, 0, r);
+                        downloaded += r;
+                        long now = System.currentTimeMillis();
+                        if (progress != null && (now - lastReport >= 150)) {
+                            lastReport = now;
+                            if (total > 0) {
+                                progress.onStatus(String.format(Locale.US,
+                                        "Downloading %s (%.2f / %.2f MB)...",
+                                        assetName, downloaded / (1024.0 * 1024.0), total / (1024.0 * 1024.0)));
+                            } else {
+                                progress.onStatus(String.format(Locale.US,
+                                        "Downloading %s (%.2f MB)...",
+                                        assetName, downloaded / (1024.0 * 1024.0)));
+                            }
+                        }
+                    }
+                }
+            } finally {
+                dlConn.disconnect();
+            }
+
+            if (progress != null) progress.onStatus("Installing " + assetName + "...");
+            try (FileInputStream fin = new FileInputStream(tmpFile)) {
+                return importZipStream(ctx, fin, assetName);
+            }
+        } finally {
+            tmpFile.delete();
         }
     }
 

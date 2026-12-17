@@ -175,6 +175,31 @@ static void ogd_android_call_string_method(const char *method_name, char *out, s
     if (attached) (*act->vm)->DetachCurrentThread(act->vm);
 }
 
+static void ogd_android_call_string_arg_method(const char *method_name, const char *arg)
+{
+    ANativeActivity *act = g_ogd_activity;
+    if (!act || !act->vm || !act->clazz || !method_name) return;
+    JNIEnv *env = NULL;
+    int attached = 0;
+    jint rc = (*act->vm)->GetEnv(act->vm, (void **)&env, JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if ((*act->vm)->AttachCurrentThread(act->vm, &env, NULL) != JNI_OK) return;
+        attached = 1;
+    } else if (rc != JNI_OK || !env) {
+        return;
+    }
+    jclass act_cls = (*env)->GetObjectClass(env, act->clazz);
+    jstring jarg = (*env)->NewStringUTF(env, arg ? arg : "");
+    if (act_cls && jarg) {
+        jmethodID mid = (*env)->GetMethodID(env, act_cls, method_name, "(Ljava/lang/String;)V");
+        if (mid) (*env)->CallVoidMethod(env, act->clazz, mid, jarg);
+    }
+    if (jarg) (*env)->DeleteLocalRef(env, jarg);
+    if (act_cls) (*env)->DeleteLocalRef(env, act_cls);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+}
+
 __attribute__((visibility("hidden"))) void ogd_android_open_setup(void)
 {
     ogd_android_call_void_method("openSetup");
@@ -183,6 +208,31 @@ __attribute__((visibility("hidden"))) void ogd_android_open_setup(void)
 __attribute__((visibility("hidden"))) void ogd_android_open_crash_report(void)
 {
     ogd_android_call_void_method("openCrashReport");
+}
+
+__attribute__((visibility("hidden"))) void ogd_android_get_driver_list(char *out, size_t cap)
+{
+    ogd_android_call_string_method("getDriverList", out, cap);
+}
+
+__attribute__((visibility("hidden"))) void ogd_android_select_driver(const char *id)
+{
+    ogd_android_call_string_arg_method("selectDriverId", id);
+}
+
+__attribute__((visibility("hidden"))) void ogd_android_download_latest_turnip(void)
+{
+    ogd_android_call_void_method("downloadLatestTurnip");
+}
+
+__attribute__((visibility("hidden"))) void ogd_android_get_driver_download_status(char *out, size_t cap)
+{
+    ogd_android_call_string_method("getDriverDownloadStatus", out, cap);
+}
+
+__attribute__((visibility("hidden"))) void ogd_android_restart_game(void)
+{
+    ogd_android_call_void_method("restartGame");
 }
 
 __attribute__((visibility("hidden"))) void ogd_android_open_url(const char *url)

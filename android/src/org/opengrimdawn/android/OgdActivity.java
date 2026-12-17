@@ -18,6 +18,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 
 import java.io.File;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * NativeActivity subclass that keeps immersive fullscreen and lets native Dear ImGui
@@ -29,6 +30,8 @@ public final class OgdActivity extends NativeActivity {
     private OgdUpdateBadge updateBadge;
     private volatile String pendingTextInput = null;
     private AlertDialog textPrompt;
+    private final AtomicBoolean driverDownloading = new AtomicBoolean(false);
+    private volatile String driverDownloadStatus = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,6 +84,51 @@ public final class OgdActivity extends NativeActivity {
 
     public String getDriverTmpDir() {
         return OgdDriverManager.getDriverTmpDir(this);
+    }
+
+    public String getDriverList() {
+        return OgdDriverManager.formatDriverList(this);
+    }
+
+    public void selectDriverId(String id) {
+        OgdDriverManager.setSelectedDriverId(this, id);
+    }
+
+    public String getDriverDownloadStatus() {
+        return driverDownloadStatus;
+    }
+
+    public void downloadLatestTurnip() {
+        if (!driverDownloading.compareAndSet(false, true)) return;
+        driverDownloadStatus = "Checking GitHub for latest Turnip...";
+        new Thread(() -> {
+            try {
+                OgdDriverManager.DriverInfo info = OgdDriverManager.downloadLatestTurnip(
+                        this, status -> driverDownloadStatus = status);
+                driverDownloadStatus = "Installed & selected: " + info.displayName()
+                        + ". Tap Apply & Restart Game.";
+            } catch (Exception e) {
+                String msg = e.getMessage();
+                driverDownloadStatus = "Download failed: "
+                        + (msg != null && !msg.isEmpty() ? msg : e.getClass().getSimpleName());
+            } finally {
+                driverDownloading.set(false);
+            }
+        }, "OgdTurnipDownload").start();
+    }
+
+    public void restartGame() {
+        runOnUiThread(() -> {
+            OgdCrashReportActivity.clearLaunchStarted(this);
+            Intent relaunch = new Intent(this, OgdRelaunchActivity.class);
+            String root = getGameRoot();
+            if (root != null) {
+                relaunch.putExtra(OgdSetupActivity.EXTRA_GAME_ROOT, root);
+            }
+            startActivity(relaunch);
+            finishAffinity();
+            launchClearHandler.postDelayed(() -> Runtime.getRuntime().exit(0), 50L);
+        });
     }
 
     public void openTextInput() {
