@@ -58,6 +58,21 @@ static uint32_t mem_type(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryProp
     return 0;
 }
 
+static uint32_t mem_type_uncached(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags fallback) {
+    uint32_t i;
+    for (i = 0; i < g_mem.memoryTypeCount; i++) {
+        VkMemoryPropertyFlags flags = g_mem.memoryTypes[i].propertyFlags;
+        if ((bits >> i & 1) && (flags & want) == want && !(flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT))
+            return i;
+    }
+    for (i = 0; i < g_mem.memoryTypeCount; i++) {
+        VkMemoryPropertyFlags flags = g_mem.memoryTypes[i].propertyFlags;
+        if ((bits >> i & 1) && (flags & fallback) == fallback && !(flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT))
+            return i;
+    }
+    return mem_type(bits, want, fallback);
+}
+
 typedef struct {
     VkBuffer buf;
     VkDeviceMemory mem;
@@ -92,7 +107,7 @@ static int make_buffer_with_mapping(vk_buffer *b, VkDeviceSize size,
         if ((g_mem.memoryTypes[ai.memoryTypeIndex].propertyFlags & cached) != cached)
             ai.memoryTypeIndex = mem_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     } else {
-        ai.memoryTypeIndex = mem_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        ai.memoryTypeIndex = mem_type_uncached(r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     }
     if ((vr = pvkAllocateMemory(g_dev, &ai, NULL, &b->mem)) != VK_SUCCESS) {
         ai.memoryTypeIndex = mem_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);

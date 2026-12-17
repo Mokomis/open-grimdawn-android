@@ -15,6 +15,16 @@ static char g_driver_label[256] = "System Default";
 static char g_driver_status[512] = "uninitialized";
 static char g_driver_reported[512] = "";
 
+static int contains_ci(const char *hay, const char *needle)
+{
+    if (!hay || !needle || !*needle) return 0;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; ++p) {
+        if (strncasecmp(p, needle, nlen) == 0) return 1;
+    }
+    return 0;
+}
+
 extern "C" void *ogd_open_vulkan_library(void)
 {
     if (g_vk_handle) {
@@ -29,6 +39,7 @@ extern "C" void *ogd_open_vulkan_library(void)
     const char *tmp_dir = getenv("OGD_TMP_LIB_DIR");
     const char *game_root = getenv("OGD_GAME_ROOT");
     char tu_debug[128] = "";
+    char ir3_debug[128] = "";
 
     if (game_root && *game_root) {
         char ini_path[1024];
@@ -45,14 +56,17 @@ extern "C" void *ogd_open_vulkan_library(void)
                 char *ke = eq;
                 while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
                 *ke = '\0';
-                if (strcasecmp(k, "tu_debug") != 0) continue;
+                int is_tu = (strcasecmp(k, "tu_debug") == 0);
+                int is_ir3 = (strcasecmp(k, "ir3_debug") == 0);
+                if (!is_tu && !is_ir3) continue;
                 char *v = eq + 1;
                 while (*v == ' ' || *v == '\t') v++;
                 char *ve = v + strlen(v);
                 while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t' || ve[-1] == '\r' || ve[-1] == '\n')) ve--;
                 *ve = '\0';
                 if (*v) {
-                    snprintf(tu_debug, sizeof(tu_debug), "%s", v);
+                    if (is_tu) snprintf(tu_debug, sizeof(tu_debug), "%s", v);
+                    else snprintf(ir3_debug, sizeof(ir3_debug), "%s", v);
                 }
             }
             fclose(ini);
@@ -70,6 +84,17 @@ extern "C" void *ogd_open_vulkan_library(void)
     }
 
     if (dir && *dir && lib && *lib && hook_dir && *hook_dir) {
+        int is_turnip = contains_ci(lib, "freedreno") || contains_ci(lib, "turnip") || contains_ci(name, "turnip");
+        if (strcasecmp(ir3_debug, "none") == 0 || strcasecmp(ir3_debug, "off") == 0) {
+            ir3_debug[0] = '\0';
+        } else if (!ir3_debug[0] && is_turnip) {
+            /* Turnip Adreno 8xx (a8xx) IR3 preamble/UBO opts cause animated sub-meshes to flash/drop frames. */
+            snprintf(ir3_debug, sizeof(ir3_debug), "nopreamble,nouboopt");
+        }
+        if (ir3_debug[0]) {
+            setenv("IR3_SHADER_DEBUG", ir3_debug, 1);
+            __android_log_print(ANDROID_LOG_INFO, "OpenGrimDawn", "VK_DRIVER_LOADER: IR3_SHADER_DEBUG=\"%s\"", ir3_debug);
+        }
         char dir_slash[1024];
         size_t dlen = strlen(dir);
         if (dlen > 0 && dlen + 2 < sizeof(dir_slash)) {
@@ -93,9 +118,16 @@ extern "C" void *ogd_open_vulkan_library(void)
             );
             if (h && dlsym(h, "vkGetInstanceProcAddr") != NULL) {
                 g_vk_handle = h;
-                if (tu_debug[0]) {
+                if (tu_debug[0] && ir3_debug[0]) {
+                    snprintf(g_driver_status, sizeof(g_driver_status),
+                             "custom name=\"%s\" lib=\"%s\" status=ok tu_debug=\"%s\" ir3_debug=\"%s\"",
+                             g_driver_label, lib, tu_debug, ir3_debug);
+                } else if (tu_debug[0]) {
                     snprintf(g_driver_status, sizeof(g_driver_status),
                              "custom name=\"%s\" lib=\"%s\" status=ok tu_debug=\"%s\"", g_driver_label, lib, tu_debug);
+                } else if (ir3_debug[0]) {
+                    snprintf(g_driver_status, sizeof(g_driver_status),
+                             "custom name=\"%s\" lib=\"%s\" status=ok ir3_debug=\"%s\"", g_driver_label, lib, ir3_debug);
                 } else {
                     snprintf(g_driver_status, sizeof(g_driver_status),
                              "custom name=\"%s\" lib=\"%s\" status=ok", g_driver_label, lib);

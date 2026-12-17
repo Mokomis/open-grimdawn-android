@@ -253,8 +253,9 @@ static int init_vulkan(void) {
     if (safe_vk) {
         has_maintenance = 0;
         has_map2 = 0;
-        has_placed = 0;
     }
+    /* Avoid HOST_CACHED placed mappings; Adreno 830 Turnip v32 can read stale cache lines across submits. */
+    has_placed = 0;
     uint32_t base_ext_count = dci.enabledExtensionCount;
     int is_vk13 = prop.apiVersion >= VK_API_VERSION_1_3;
     int is_vk12 = prop.apiVersion >= VK_API_VERSION_1_2;
@@ -414,10 +415,11 @@ static int init_vulkan(void) {
                 }
             }
             if (!make_buffer_with_mapping(&g_f[i].rings[0], RING_SIZE,
-                    VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 1)) {
+                    VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 0)) {
                 logf_("ring failed");
                 return 0;
             }
+            logf_("constant upload ring: flags %#x", g_f[i].rings[0].memory_flags);
             g_f[i].nrings = 1;
         }
         pvkCreateCommandPool(g_dev, &cp, NULL, &g_upload_pool);
