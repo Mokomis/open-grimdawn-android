@@ -341,36 +341,13 @@ static unsigned g_prime_cap;
 static _Atomic int32_t g_ogd_main_tid;
 static _Atomic int32_t g_ogd_rt_tid;
 
-static void ogd_apply_main_affinity(void)
-{
-    if (g_prime_count > 0) {
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        CPU_SET(g_prime_cpus[0], &set);
-        if (sched_setaffinity(0, sizeof(set), &set) == 0) {
-            rt_log("OGD_PERF: pinned main thread tid=%d to prime core cpu%u (mask=0x%x cap=%u)",
-                   (int)gettid(), g_prime_cpus[0], 1u << g_prime_cpus[0], g_prime_cap);
-        } else {
-            rt_log("OGD_PERF: sched_setaffinity main cpu%u failed", g_prime_cpus[0]);
-        }
-    }
-}
-
 static void ogd_discover_prime_cpus(void)
 {
-    cpu_set_t allowed;
-    CPU_ZERO(&allowed);
-    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
-        rt_log("OGD_PERF: sched_getaffinity failed");
-        return;
-    }
-
     unsigned max_cap = 0, min_cap = ~0u;
     unsigned tmp[8];
     unsigned count = 0;
 
-    for (unsigned cpu = 0; cpu < CPU_SETSIZE && cpu < 32; ++cpu) {
-        if (!CPU_ISSET(cpu, &allowed)) continue;
+    for (unsigned cpu = 0; cpu < 32; ++cpu) {
         unsigned cap = 0;
         int ok = 0;
         char path[128];
@@ -411,41 +388,78 @@ static void ogd_discover_prime_cpus(void)
            g_prime_count, min_cap == ~0u ? 0u : min_cap, max_cap, mask);
 }
 
+static void ogd_apply_main_affinity(void)
+{
+    if (g_prime_count > 0) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(g_prime_cpus[0], &set);
+        if (sched_setaffinity(0, sizeof(set), &set) == 0) {
+            rt_log("OGD_PERF: pinned main thread tid=%d to prime core cpu%u (mask=0x%x cap=%u)",
+                   (int)gettid(), g_prime_cpus[0], 1u << g_prime_cpus[0], g_prime_cap);
+        } else {
+            rt_log("OGD_PERF: sched_setaffinity main cpu%u failed", g_prime_cpus[0]);
+        }
+    }
+}
+
+static void ogd_try_pin_prime_core(const char *role, unsigned cpu, int32_t tid,
+                                   _Atomic int *done, _Atomic int *attempts,
+                                   _Atomic int *cooldown)
+{
+    if (g_prime_count == 0) {
+        atomic_store_explicit(done, 1, memory_order_release);
+        return;
+    }
+    int n = atomic_load_explicit(attempts, memory_order_relaxed);
+    if (n > 0) {
+        int cd = atomic_fetch_sub_explicit(cooldown, 1, memory_order_relaxed);
+        if (cd > 1) return;
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    if (sched_setaffinity(0, sizeof(set), &set) == 0) {
+        rt_log("OGD_PERF: pinned %s thread tid=%d to prime core cpu%u (mask=0x%x cap=%u)",
+               role, (int)tid, cpu, 1u << cpu, g_prime_cap);
+        atomic_store_explicit(done, 1, memory_order_release);
+    } else {
+        int cur = atomic_fetch_add_explicit(attempts, 1, memory_order_relaxed) + 1;
+        atomic_store_explicit(cooldown, 60, memory_order_relaxed);
+        if (cur >= 10) {
+            rt_log("OGD_PERF: sched_setaffinity %s cpu%u failed after %d attempts",
+                   role, cpu, cur);
+            atomic_store_explicit(done, 1, memory_order_release);
+        }
+    }
+}
+
 void ogd_pin_main_core_once(void)
 {
     static _Atomic int done;
+    static _Atomic int attempts;
+    static _Atomic int cooldown;
     if (atomic_load_explicit(&done, memory_order_relaxed)) return;
-    if (atomic_exchange_explicit(&done, 1, memory_order_acq_rel)) return;
 
     pthread_once(&g_prime_once, ogd_discover_prime_cpus);
     int32_t tid = (int32_t)gettid();
     atomic_store_explicit(&g_ogd_main_tid, tid, memory_order_release);
-    ogd_apply_main_affinity();
+    ogd_try_pin_prime_core("main", g_prime_cpus[0], tid, &done, &attempts, &cooldown);
 }
 
 void ogd_pin_render_core_once(void)
 {
     static _Atomic int done;
+    static _Atomic int attempts;
+    static _Atomic int cooldown;
     if (atomic_load_explicit(&done, memory_order_relaxed)) return;
     int32_t tid = (int32_t)gettid();
     if (tid == atomic_load_explicit(&g_ogd_main_tid, memory_order_acquire)) return;
-    if (atomic_exchange_explicit(&done, 1, memory_order_acq_rel)) return;
 
     pthread_once(&g_prime_once, ogd_discover_prime_cpus);
     atomic_store_explicit(&g_ogd_rt_tid, tid, memory_order_release);
-
-    if (g_prime_count > 0) {
-        unsigned cpu = g_prime_cpus[g_prime_count > 1 ? 1 : 0];
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        CPU_SET(cpu, &set);
-        if (sched_setaffinity(0, sizeof(set), &set) == 0) {
-            rt_log("OGD_PERF: pinned render thread tid=%d to prime core cpu%u (mask=0x%x cap=%u)",
-                   (int)tid, cpu, 1u << cpu, g_prime_cap);
-        } else {
-            rt_log("OGD_PERF: sched_setaffinity render cpu%u failed", cpu);
-        }
-    }
+    unsigned cpu = g_prime_cpus[g_prime_count > 1 ? 1 : 0];
+    ogd_try_pin_prime_core("render", cpu, tid, &done, &attempts, &cooldown);
 }
 
 typedef struct APerformanceHintManager APerformanceHintManager;

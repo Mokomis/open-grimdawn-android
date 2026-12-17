@@ -94,7 +94,18 @@ uint32_t host_pad_rumble(uint32_t index, uint16_t left, uint16_t right)
 #define OGD_MAP_HANDLE_BASE 0x70001000u
 #define OGD_VIEW_MAX 256
 
-typedef struct { int fd; int writable; char path[512]; } OgdFile;
+typedef struct {
+    int fd;
+    int writable;
+    char path[512];
+    pthread_mutex_t lock;
+    uint8_t *rbuf;
+    size_t rbuf_cap;
+    int64_t rbuf_off;
+    size_t rbuf_len;
+    int64_t pos;
+    int64_t file_size;
+} OgdFile;
 typedef struct {
     int used;
     int fd;
@@ -217,8 +228,21 @@ static void k_init_fslots(void)
     static int init;
     if (init) return;
     init = 1;
-    for (int i = 0; i < OGD_F_MAX; i++) f_slots[i].fd = -1;
+    for (int i = 0; i < OGD_F_MAX; i++) {
+        f_slots[i].fd = -1;
+        f_slots[i].file_size = -1;
+        pthread_mutex_init(&f_slots[i].lock, NULL);
+    }
     for (int i = 0; i < OGD_MAP_MAX; i++) m_slots[i].fd = -1;
+}
+
+static int is_archive_path(const char *p)
+{
+    if (!p) return 0;
+    size_t len = strlen(p);
+    if (len < 4) return 0;
+    const char *ext = p + len - 4;
+    return !strcasecmp(ext, ".arc") || !strcasecmp(ext, ".arz");
 }
 
 void rt_file_close(uint32_t h)
@@ -228,9 +252,18 @@ void rt_file_close(uint32_t h)
     if (h >= OGD_F_HANDLE_BASE && h < OGD_F_HANDLE_BASE + OGD_F_MAX) {
         uint32_t idx = h - OGD_F_HANDLE_BASE;
         if (f_slots[idx].fd >= 0) {
+            pthread_mutex_lock(&f_slots[idx].lock);
             close(f_slots[idx].fd);
             f_slots[idx].fd = -1;
             f_slots[idx].writable = 0;
+            free(f_slots[idx].rbuf);
+            f_slots[idx].rbuf = NULL;
+            f_slots[idx].rbuf_cap = 0;
+            f_slots[idx].rbuf_off = 0;
+            f_slots[idx].rbuf_len = 0;
+            f_slots[idx].pos = 0;
+            f_slots[idx].file_size = -1;
+            pthread_mutex_unlock(&f_slots[idx].lock);
         }
     } else if (h >= OGD_MAP_HANDLE_BASE && h < OGD_MAP_HANDLE_BASE + OGD_MAP_MAX) {
         uint32_t idx = h - OGD_MAP_HANDLE_BASE;
@@ -300,13 +333,32 @@ static void k_CreateFileA(X86Ctx *ctx)
         RET(0xFFFFFFFFu);
         return;
     }
+    int64_t fsz = -1;
+    uint8_t *rb = NULL;
+    size_t rcap = 0;
+    if (!writable && is_archive_path(path)) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && st.st_size >= 0) {
+            fsz = (int64_t)st.st_size;
+            rb = (uint8_t *)malloc(131072);
+            if (rb) rcap = 131072;
+        }
+    }
     pthread_mutex_lock(&f_lock);
     k_init_fslots();
     for (int i = 0; i < OGD_F_MAX; i++) {
         if (f_slots[i].fd < 0) {
+            pthread_mutex_lock(&f_slots[i].lock);
             f_slots[i].fd = fd;
             f_slots[i].writable = writable;
             snprintf(f_slots[i].path, sizeof(f_slots[i].path), "%s", path);
+            f_slots[i].rbuf = rb;
+            f_slots[i].rbuf_cap = rcap;
+            f_slots[i].rbuf_off = 0;
+            f_slots[i].rbuf_len = 0;
+            f_slots[i].pos = 0;
+            f_slots[i].file_size = fsz;
+            pthread_mutex_unlock(&f_slots[i].lock);
             pthread_mutex_unlock(&f_lock);
             set_err(0);
             RET(OGD_F_HANDLE_BASE + (uint32_t)i);
@@ -314,8 +366,22 @@ static void k_CreateFileA(X86Ctx *ctx)
         }
     }
     pthread_mutex_unlock(&f_lock);
+    free(rb);
     close(fd);
     RET(0xFFFFFFFFu);
+}
+
+static ssize_t timed_pread(int fd, void *dst, size_t count, off_t off)
+{
+    struct timespec r0, r1;
+    clock_gettime(CLOCK_MONOTONIC, &r0);
+    ssize_t r = pread(fd, dst, count, off);
+    clock_gettime(CLOCK_MONOTONIC, &r1);
+    uint64_t dns = (uint64_t)(r1.tv_sec - r0.tv_sec) * UINT64_C(1000000000) +
+                   (uint64_t)(r1.tv_nsec - r0.tv_nsec);
+    __atomic_fetch_add(&ogd_perf_fuse_reads, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&ogd_perf_fuse_read_ns, dns, __ATOMIC_RELAXED);
+    return r;
 }
 
 static void k_ReadFile(X86Ctx *ctx)
@@ -327,9 +393,56 @@ static void k_ReadFile(X86Ctx *ctx)
         RET(0);
         return;
     }
+    OgdFile *f = &f_slots[idx];
+    if (f->rbuf) {
+        pthread_mutex_lock(&f->lock);
+        uint8_t *dst = (uint8_t *)rt_ptr(buf);
+        size_t total = 0;
+        size_t want = n;
+        int read_err = 0;
+        while (total < want) {
+            if (f->pos >= f->rbuf_off &&
+                (uint64_t)(f->pos - f->rbuf_off) < (uint64_t)f->rbuf_len) {
+                size_t boff = (size_t)(f->pos - f->rbuf_off);
+                size_t avail = f->rbuf_len - boff;
+                size_t take = want - total;
+                if (take > avail) take = avail;
+                memcpy(dst + total, f->rbuf + boff, take);
+                f->pos += (int64_t)take;
+                total += take;
+                continue;
+            }
+            size_t rem = want - total;
+            if (rem >= f->rbuf_cap) {
+                ssize_t r = timed_pread(f->fd, dst + total, rem, (off_t)f->pos);
+                if (r <= 0) {
+                    if (r < 0) read_err = 1;
+                    break;
+                }
+                f->pos += (int64_t)r;
+                total += (size_t)r;
+            } else {
+                ssize_t r = timed_pread(f->fd, f->rbuf, f->rbuf_cap, (off_t)f->pos);
+                if (r <= 0) {
+                    if (r < 0) read_err = 1;
+                    break;
+                }
+                f->rbuf_off = f->pos;
+                f->rbuf_len = (size_t)r;
+            }
+        }
+        pthread_mutex_unlock(&f->lock);
+        if (nread) st32(nread, (uint32_t)total);
+        if (total == 0 && read_err) {
+            RET(0);
+            return;
+        }
+        RET(1);
+        return;
+    }
     struct timespec r0, r1;
     clock_gettime(CLOCK_MONOTONIC, &r0);
-    ssize_t r = read(f_slots[idx].fd, rt_ptr(buf), n);
+    ssize_t r = read(f->fd, rt_ptr(buf), n);
     clock_gettime(CLOCK_MONOTONIC, &r1);
     uint64_t dns = (uint64_t)(r1.tv_sec - r0.tv_sec) * UINT64_C(1000000000) +
                    (uint64_t)(r1.tv_nsec - r0.tv_nsec);
@@ -350,8 +463,24 @@ static void k_SetFilePointerEx(X86Ctx *ctx)
     int64_t dist = (int64_t)(((uint64_t)A(2) << 32) | A(1));
     uint32_t newp = A(3), method = A(4);
     if (idx < 0) { RET(0); return; }
+    OgdFile *f = &f_slots[idx];
+    if (f->rbuf) {
+        pthread_mutex_lock(&f->lock);
+        int64_t base = (method == 1) ? f->pos : (method == 2) ? f->file_size : 0;
+        int64_t new_pos = base + dist;
+        if (base < 0 || new_pos < 0) {
+            pthread_mutex_unlock(&f->lock);
+            RET(0);
+            return;
+        }
+        f->pos = new_pos;
+        pthread_mutex_unlock(&f->lock);
+        if (newp) st64(newp, (uint64_t)new_pos);
+        RET(1);
+        return;
+    }
     int whence = method == 1 ? SEEK_CUR : method == 2 ? SEEK_END : SEEK_SET;
-    off_t pos = lseek(f_slots[idx].fd, (off_t)dist, whence);
+    off_t pos = lseek(f->fd, (off_t)dist, whence);
     if (pos < 0) { RET(0); return; }
     if (newp) st64(newp, (uint64_t)pos);
     RET(1);
@@ -361,8 +490,15 @@ static void k_GetFileSizeEx(X86Ctx *ctx)
 {
     int idx = f_lookup(A(0));
     uint32_t out = A(1);
+    if (idx < 0) { RET(0); return; }
+    OgdFile *f = &f_slots[idx];
+    if (f->rbuf && f->file_size >= 0) {
+        if (out) st64(out, (uint64_t)f->file_size);
+        RET(1);
+        return;
+    }
     struct stat st;
-    if (idx < 0 || fstat(f_slots[idx].fd, &st) != 0) { RET(0); return; }
+    if (fstat(f->fd, &st) != 0) { RET(0); return; }
     if (out) st64(out, (uint64_t)st.st_size);
     RET(1);
 }
