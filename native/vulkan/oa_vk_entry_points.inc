@@ -70,9 +70,19 @@ static int make_buffer_with_mapping(vk_buffer *b, VkDeviceSize size,
     VkBufferCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     VkMemoryRequirements r;
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    VkResult vr;
     ci.size = size;
     ci.usage = usage;
-    if (pvkCreateBuffer(g_dev, &ci, NULL, &b->buf)) return 0;
+    if ((vr = pvkCreateBuffer(g_dev, &ci, NULL, &b->buf)) != VK_SUCCESS) {
+        logf_("make_buffer vkCreateBuffer failed vr=%d size=%llu usage=%#x place=%d",
+              vr, (unsigned long long)size, usage, place);
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_ERROR, "OpenGrimDawn",
+                            "make_buffer vkCreateBuffer failed vr=%d size=%llu usage=%#x place=%d",
+                            vr, (unsigned long long)size, usage, place);
+#endif
+        return 0;
+    }
     pvkGetBufferMemoryRequirements(g_dev, b->buf, &r);
     ai.allocationSize = r.size;
     if (place) {
@@ -83,16 +93,31 @@ static int make_buffer_with_mapping(vk_buffer *b, VkDeviceSize size,
     } else {
         ai.memoryTypeIndex = mem_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     }
-    if (pvkAllocateMemory(g_dev, &ai, NULL, &b->mem)) {
+    if ((vr = pvkAllocateMemory(g_dev, &ai, NULL, &b->mem)) != VK_SUCCESS) {
         ai.memoryTypeIndex = mem_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        if (pvkAllocateMemory(g_dev, &ai, NULL, &b->mem)) {
+        if ((vr = pvkAllocateMemory(g_dev, &ai, NULL, &b->mem)) != VK_SUCCESS) {
+            logf_("make_buffer vkAllocateMemory failed vr=%d size=%llu req=%llu bits=%#x idx=%u usage=%#x place=%d",
+                  vr, (unsigned long long)size, (unsigned long long)r.size, r.memoryTypeBits, ai.memoryTypeIndex, usage, place);
+#ifdef __ANDROID__
+            __android_log_print(ANDROID_LOG_ERROR, "OpenGrimDawn",
+                                "make_buffer vkAllocateMemory failed vr=%d size=%llu req=%llu bits=%#x idx=%u usage=%#x place=%d",
+                                vr, (unsigned long long)size, (unsigned long long)r.size, r.memoryTypeBits, ai.memoryTypeIndex, usage, place);
+#endif
             pvkDestroyBuffer(g_dev,b->buf,NULL);
             memset(b,0,sizeof *b);
             return 0;
         }
     }
-    if (pvkBindBufferMemory(g_dev, b->buf, b->mem, 0))
+    if ((vr = pvkBindBufferMemory(g_dev, b->buf, b->mem, 0)) != VK_SUCCESS) {
+        logf_("make_buffer vkBindBufferMemory failed vr=%d size=%llu req=%llu idx=%u",
+              vr, (unsigned long long)size, (unsigned long long)r.size, ai.memoryTypeIndex);
+#ifdef __ANDROID__
+        __android_log_print(ANDROID_LOG_ERROR, "OpenGrimDawn",
+                            "make_buffer vkBindBufferMemory failed vr=%d size=%llu req=%llu idx=%u",
+                            vr, (unsigned long long)size, (unsigned long long)r.size, ai.memoryTypeIndex);
+#endif
         goto failed;
+    }
     VkMemoryPropertyFlags flags = g_mem.memoryTypes[ai.memoryTypeIndex].propertyFlags;
     b->memory_flags = flags;
     const int dynamic_place = place == 2;
@@ -106,6 +131,7 @@ static int make_buffer_with_mapping(vk_buffer *b, VkDeviceSize size,
         budget = 0;
     }
     if (place && budget && g_map_placed && g_map_alignment &&
+        (r.size % g_map_alignment) == 0 &&
         r.size + g_map_alignment <= UINT32_MAX &&
         (flags & (VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
         (VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
@@ -139,8 +165,15 @@ static int make_buffer_with_mapping(vk_buffer *b, VkDeviceSize size,
     }
     if (dynamic_place && budget)
         __atomic_fetch_sub(&g_dynamic_reserved, placement_span, __ATOMIC_RELAXED);
-    if (!pvkMapMemory(g_dev, b->mem, 0, VK_WHOLE_SIZE, 0, (void**)&b->ptr))
+    if ((vr = pvkMapMemory(g_dev, b->mem, 0, VK_WHOLE_SIZE, 0, (void**)&b->ptr)) == VK_SUCCESS)
         return 1;
+    logf_("make_buffer vkMapMemory failed vr=%d size=%llu req=%llu idx=%u flags=%#x",
+          vr, (unsigned long long)size, (unsigned long long)r.size, ai.memoryTypeIndex, flags);
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_ERROR, "OpenGrimDawn",
+                        "make_buffer vkMapMemory failed vr=%d size=%llu req=%llu idx=%u flags=%#x",
+                        vr, (unsigned long long)size, (unsigned long long)r.size, ai.memoryTypeIndex, flags);
+#endif
 failed:
     pvkDestroyBuffer(g_dev, b->buf, NULL);
     pvkFreeMemory(g_dev, b->mem, NULL);

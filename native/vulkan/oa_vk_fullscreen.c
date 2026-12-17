@@ -9,6 +9,9 @@
 #ifndef __APPLE__
 #include <malloc.h>
 #endif
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>

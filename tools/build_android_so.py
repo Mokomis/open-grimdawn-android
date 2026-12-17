@@ -161,8 +161,8 @@ def main() -> None:
     jobs.append((
         REPO / "native/vulkan/oa_vk_fullscreen.c",
         rt_dir / "oa_vk_fullscreen.o",
-        common + ["-O3", "-ffp-contract=fast", "-DOGD_USE_VULKAN_BACKEND", "-DOA_X86_APPROX_PROFILE",
-                  '-DOA_BUILD_PROFILE="O3P-SURFACE"', "-Wno-unused-function", "-Wno-unused-parameter"] + inc_common,
+        common + ["-O3", "-ffp-contract=off", "-DOGD_USE_VULKAN_BACKEND", "-DOA_X86_APPROX_PROFILE",
+                  '-DOA_BUILD_PROFILE="O3-SAFE-SURFACE"', "-Wno-unused-function", "-Wno-unused-parameter"] + inc_common,
         tuple(vk_incs),
     ))
 
@@ -214,12 +214,13 @@ def main() -> None:
         srcs = sorted(list(mod_src_dir.glob("shard_*.c")) + list(mod_src_dir.glob("dispatch_*.c")))
         if not srcs:
             raise FileNotFoundError(f"No lifted C files found in {mod_src_dir}")
+        tso_flag = "-DX86_TSO=1" if mod in ("engine", "direct3d11", "ds8sound") else "-DX86_TSO=0"
         for src in srcs:
             opt = "-O3"
-            fp_flag = "-ffp-contract=off" if (mod == "engine" and src.name == "shard_017.c") else "-ffp-contract=fast"
+            fp_flag = "-ffp-contract=off"
             obj = mod_obj_dir / (src.stem + ".o")
             flags = common + [
-                opt, fp_flag, "-DOA_X86_APPROX_PROFILE", "-DX86_TSO=0", "-DX86_FLOAT_PLAIN=1",
+                opt, fp_flag, "-DOA_X86_APPROX_PROFILE", tso_flag, "-DX86_FLOAT_PLAIN=1",
                 "-fvisibility=hidden", "-fno-semantic-interposition",
                 "-Wno-unused-label", "-Wno-unused-variable", "-Wno-unused-parameter",
             ] + lifted_inc

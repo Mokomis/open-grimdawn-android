@@ -1,4 +1,7 @@
 #include "map_shadow_delta.h"
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 extern int oa_fast_mapping;
 extern int oa_fast_map_registry;
 int oa_vk_guest_constant_map(void*,const void*,size_t,uint32_t*);
@@ -94,6 +97,15 @@ static void mapping_geometry(ResourceMap*m,Object*resource){
  if(m->rowbytes>0x10000000u||m->rows>65536||m->depth>65536)rt_fatal("resource map geometry bound");
 }
 static void context_map(X86Ctx*ctx){
+ if (!A(0)) {
+#ifdef __ANDROID__
+  __android_log_print(ANDROID_LOG_ERROR, "OpenGrimDawn",
+                      "context_map NULL pResource sub=%u type=%u flags=%u ret=%#x",
+                      A(1), A(2), A(3), lds32(ctx->esp));
+#endif
+  RET(E_INVALIDARG);
+  return;
+ }
  Object *r = object(A(0));
  void *context = self(ctx)->host;
  const int fast_mapping = __atomic_load_n(&oa_fast_mapping, __ATOMIC_RELAXED);
@@ -216,6 +228,7 @@ static void context_map(X86Ctx*ctx){
  st32(out,temp.guest);st32(out+4,temp.mapped.RowPitch);st32(out+8,temp.mapped.DepthPitch);RET(hr);
 }
 static void context_unmap(X86Ctx*ctx){
+ if (!A(0)) return;
  void*context=self(ctx)->host;void*resource=host_object(A(0));UINT sub=A(1);
  const int rt_imm = (context == g_imm_ctx_host && oa_rt_active());
  if (!sub && !rt_imm && oa_vk_finish_discard_upload(context,resource)) return;
