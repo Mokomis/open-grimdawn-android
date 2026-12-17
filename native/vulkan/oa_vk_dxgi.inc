@@ -405,6 +405,9 @@ static HRESULT COM s_get_buffer(oa_chain *s, UINT i, const GUID *iid, void **out
 static void pipeline_cache_maybe_save(uint64_t frame);
 static void ogd_precompile_maybe_save(uint64_t frame);
 __attribute__((weak)) extern uint64_t ogd_perf_fuse_opens;
+__attribute__((weak)) extern uint64_t ogd_perf_fuse_stats;
+__attribute__((weak)) extern uint64_t ogd_perf_fuse_reads;
+__attribute__((weak)) extern uint64_t ogd_perf_fuse_read_ns;
 static uint64_t g_frames_shown;
 static int64_t g_t_wait, g_t_acquire, g_t_submit, g_t_qsub, g_t_qpres;
 void oa_perf_frame(uint64_t,unsigned,unsigned);
@@ -633,6 +636,7 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     {
         static uint32_t h_prev_pipes = 0;
         static uint64_t h_prev_tq = 0, h_prev_ts = 0, h_prev_tw = 0, h_prev_fo = 0;
+        static uint64_t h_prev_sh = 0, h_prev_fs = 0, h_prev_fr = 0, h_prev_fr_ns = 0;
         static long h_prev_draws = 0;
         static double ticks_to_ms = 0.0;
         if (ticks_to_ms == 0.0) {
@@ -641,10 +645,14 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
             ticks_to_ms = 1000.0 / (double)hfq.QuadPart;
         }
         uint32_t cur_pipes = g_pipes_n;
+        uint64_t cur_sh = __atomic_load_n(&g_shaders_created, __ATOMIC_RELAXED);
         uint64_t cur_tq = __atomic_load_n(&texture_upload_calls, __ATOMIC_RELAXED);
         uint64_t cur_ts = __atomic_load_n(&texture_upload_fallbacks, __ATOMIC_RELAXED);
         uint64_t cur_tw = __atomic_load_n(&texture_upload_fence_waits, __ATOMIC_RELAXED);
         uint64_t cur_fo = (&ogd_perf_fuse_opens) ? __atomic_load_n(&ogd_perf_fuse_opens, __ATOMIC_RELAXED) : 0;
+        uint64_t cur_fs = (&ogd_perf_fuse_stats) ? __atomic_load_n(&ogd_perf_fuse_stats, __ATOMIC_RELAXED) : 0;
+        uint64_t cur_fr = (&ogd_perf_fuse_reads) ? __atomic_load_n(&ogd_perf_fuse_reads, __ATOMIC_RELAXED) : 0;
+        uint64_t cur_fr_ns = (&ogd_perf_fuse_read_ns) ? __atomic_load_n(&ogd_perf_fuse_read_ns, __ATOMIC_RELAXED) : 0;
         long cur_draws = g_n_draw;
         if (hitch_prev_ret.QuadPart && g_frames_shown > 120) {
             int64_t game_cpu_t = q0.QuadPart - hitch_prev_ret.QuadPart;
@@ -660,22 +668,30 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
             double cpu_ms = (double)(game_cpu_t + rec_t) * ticks_to_ms;
             double dt_ms = wait_ms + acq_ms + sub_ms + pres_ms + cpu_ms;
             if (dt_ms >= 22.0) {
-                rt_log("HITCH frame=%llu dt=%.1fms (wait=%.1f acq=%.1f sub=%.1f pres=%.1f cpu=%.1f) pipes=+%u tex_q=%llu tex_sync=%llu tex_wait=%llu fuse_open=%llu draws=%ld",
+                double rd_ms = (double)(cur_fr_ns - h_prev_fr_ns) * 1e-6;
+                rt_log("HITCH frame=%llu dt=%.1fms (wait=%.1f acq=%.1f sub=%.1f pres=%.1f cpu=%.1f) pipes=+%u sh=+%llu tex_q=%llu tex_sync=%llu tex_wait=%llu fuse_open=%llu stat=%llu rd=%llu(%.1fms) draws=%ld",
                        (unsigned long long)g_frames_shown, dt_ms,
                        wait_ms, acq_ms, sub_ms, pres_ms, cpu_ms,
                        cur_pipes - h_prev_pipes,
+                       (unsigned long long)(cur_sh - h_prev_sh),
                        (unsigned long long)(cur_tq - h_prev_tq),
                        (unsigned long long)(cur_ts - h_prev_ts),
                        (unsigned long long)(cur_tw - h_prev_tw),
                        (unsigned long long)(cur_fo - h_prev_fo),
+                       (unsigned long long)(cur_fs - h_prev_fs),
+                       (unsigned long long)(cur_fr - h_prev_fr), rd_ms,
                        cur_draws - h_prev_draws);
             }
         }
         h_prev_pipes = cur_pipes;
+        h_prev_sh = cur_sh;
         h_prev_tq = cur_tq;
         h_prev_ts = cur_ts;
         h_prev_tw = cur_tw;
         h_prev_fo = cur_fo;
+        h_prev_fs = cur_fs;
+        h_prev_fr = cur_fr;
+        h_prev_fr_ns = cur_fr_ns;
         h_prev_draws = cur_draws;
     }
     int presented = acquired.valid && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR);

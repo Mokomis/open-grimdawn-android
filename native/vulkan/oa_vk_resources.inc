@@ -575,6 +575,8 @@ static VkShaderModule shader_module_for(oa_shader *s, int use_regions, int use_m
     return s->region_module ? s->region_module : s->module;
 }
 
+static uint64_t g_shaders_created;
+
 static HRESULT create_shader(const void *code, SIZE_T size, oa_shader **out, int kind) {
     oa_shader *s = (oa_shader *)new_obj(sizeof(oa_shader), kind);
     uint32_t *spv = NULL;
@@ -606,6 +608,7 @@ static HRESULT create_shader(const void *code, SIZE_T size, oa_shader **out, int
     } else {
         free(spv);
     }
+    __atomic_fetch_add(&g_shaders_created, 1, __ATOMIC_RELAXED);
     *out = s;
     return S_OK_;
 }

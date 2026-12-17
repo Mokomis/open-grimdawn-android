@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -110,12 +111,33 @@ static OgdView v_slots[OGD_VIEW_MAX];
 static pthread_mutex_t f_lock = PTHREAD_MUTEX_INITIALIZER;
 
 uint64_t ogd_perf_fuse_opens = 0;
+uint64_t ogd_perf_fuse_stats = 0;
+uint64_t ogd_perf_fuse_reads = 0;
+uint64_t ogd_perf_fuse_read_ns = 0;
 
-enum { OGD_NEG_CACHE_CAP = 4096 };
+enum { OGD_NEG_CACHE_CAP = 4096, OGD_NEG_DIR_CAP = 1024 };
 static struct {
     uint64_t h1;
     uint64_t h2;
-} ogd_neg_cache[OGD_NEG_CACHE_CAP];
+} ogd_neg_cache[OGD_NEG_CACHE_CAP], ogd_neg_dir_cache[OGD_NEG_DIR_CAP];
+
+static void ogd_neg_norm(const char *in, char *out, size_t cap)
+{
+    size_t j = 0;
+    int prev_sl = 0;
+    for (size_t i = 0; in[i] && j + 1 < cap; ++i) {
+        char c = (in[i] == '\\') ? '/' : in[i];
+        if (c == '/') {
+            if (prev_sl) continue;
+            prev_sl = 1;
+        } else {
+            prev_sl = 0;
+        }
+        out[j++] = c;
+    }
+    while (j > 1 && out[j - 1] == '/') --j;
+    out[j] = '\0';
+}
 
 static void ogd_neg_hash(const char *s, uint64_t *out_h1, uint64_t *out_h2)
 {
@@ -130,6 +152,56 @@ static void ogd_neg_hash(const char *s, uint64_t *out_h1, uint64_t *out_h2)
     if (!b) b = 1;
     *out_h1 = a;
     *out_h2 = b;
+}
+
+static int ogd_neg_check_locked(const char *norm, uint64_t h1, uint64_t h2)
+{
+    uint32_t fslot = (uint32_t)(h1 & (OGD_NEG_CACHE_CAP - 1));
+    if (ogd_neg_cache[fslot].h1 == h1 && ogd_neg_cache[fslot].h2 == h2)
+        return 1;
+
+    char parent[512];
+    snprintf(parent, sizeof(parent), "%s", norm);
+    for (int depth = 0; depth < 4; ++depth) {
+        char *sl = strrchr(parent, '/');
+        if (!sl || (size_t)(sl - parent) <= 40) break;
+        *sl = '\0';
+        uint64_t d1 = 0, d2 = 0;
+        ogd_neg_hash(parent, &d1, &d2);
+        uint32_t dslot = (uint32_t)(d1 & (OGD_NEG_DIR_CAP - 1));
+        if (ogd_neg_dir_cache[dslot].h1 == d1 && ogd_neg_dir_cache[dslot].h2 == d2)
+            return 1;
+    }
+    return 0;
+}
+
+static void ogd_neg_record(const char *norm, uint64_t h1, uint64_t h2)
+{
+    uint32_t fslot = (uint32_t)(h1 & (OGD_NEG_CACHE_CAP - 1));
+    uint64_t dh1[4] = {0}, dh2[4] = {0};
+    int dcnt = 0;
+
+    char parent[512];
+    snprintf(parent, sizeof(parent), "%s", norm);
+    for (int depth = 0; depth < 4; ++depth) {
+        char *sl = strrchr(parent, '/');
+        if (!sl || (size_t)(sl - parent) <= 40) break;
+        *sl = '\0';
+        struct stat st;
+        if (stat(parent, &st) == 0 || errno != ENOENT) break;
+        ogd_neg_hash(parent, &dh1[dcnt], &dh2[dcnt]);
+        ++dcnt;
+    }
+
+    pthread_mutex_lock(&f_lock);
+    ogd_neg_cache[fslot].h1 = h1;
+    ogd_neg_cache[fslot].h2 = h2;
+    for (int i = 0; i < dcnt; ++i) {
+        uint32_t dslot = (uint32_t)(dh1[i] & (OGD_NEG_DIR_CAP - 1));
+        ogd_neg_dir_cache[dslot].h1 = dh1[i];
+        ogd_neg_dir_cache[dslot].h2 = dh2[i];
+    }
+    pthread_mutex_unlock(&f_lock);
 }
 
 static int f_lookup(uint32_t h)
@@ -186,21 +258,27 @@ static void k_CreateFileA(X86Ctx *ctx)
     else if (disp == 4) flags |= O_CREAT;
     else if (disp == 5) flags |= O_TRUNC;
 
+    char norm[512];
     uint64_t nh1 = 0, nh2 = 0;
+    norm[0] = '\0';
     if (path[0]) {
-        ogd_neg_hash(path, &nh1, &nh2);
-        uint32_t slot = (uint32_t)(nh1 & (OGD_NEG_CACHE_CAP - 1));
+        ogd_neg_norm(path, norm, sizeof(norm));
+        ogd_neg_hash(norm, &nh1, &nh2);
         pthread_mutex_lock(&f_lock);
         if (!writable && disp == 3) {
-            if (ogd_neg_cache[slot].h1 == nh1 && ogd_neg_cache[slot].h2 == nh2) {
+            if (ogd_neg_check_locked(norm, nh1, nh2)) {
                 pthread_mutex_unlock(&f_lock);
                 set_err(2); /* ERROR_FILE_NOT_FOUND */
                 RET(0xFFFFFFFFu);
                 return;
             }
-        } else if (ogd_neg_cache[slot].h1 == nh1 && ogd_neg_cache[slot].h2 == nh2) {
-            ogd_neg_cache[slot].h1 = 0;
-            ogd_neg_cache[slot].h2 = 0;
+        } else {
+            uint32_t slot = (uint32_t)(nh1 & (OGD_NEG_CACHE_CAP - 1));
+            if (ogd_neg_cache[slot].h1 == nh1 && ogd_neg_cache[slot].h2 == nh2) {
+                ogd_neg_cache[slot].h1 = 0;
+                ogd_neg_cache[slot].h2 = 0;
+            }
+            memset(ogd_neg_dir_cache, 0, sizeof(ogd_neg_dir_cache));
         }
         pthread_mutex_unlock(&f_lock);
     }
@@ -212,12 +290,8 @@ static void k_CreateFileA(X86Ctx *ctx)
     }
     if (fd < 0) {
         int err = errno;
-        if (!writable && disp == 3 && err == ENOENT && path[0]) {
-            uint32_t slot = (uint32_t)(nh1 & (OGD_NEG_CACHE_CAP - 1));
-            pthread_mutex_lock(&f_lock);
-            ogd_neg_cache[slot].h1 = nh1;
-            ogd_neg_cache[slot].h2 = nh2;
-            pthread_mutex_unlock(&f_lock);
+        if (!writable && disp == 3 && err == ENOENT && norm[0]) {
+            ogd_neg_record(norm, nh1, nh2);
         } else {
             rt_log("CreateFileA(\"%s\" -> \"%s\", disp=%u) -> INVALID_HANDLE (%s)",
                    raw ? raw : "", path, disp, strerror(err));
@@ -253,7 +327,14 @@ static void k_ReadFile(X86Ctx *ctx)
         RET(0);
         return;
     }
+    struct timespec r0, r1;
+    clock_gettime(CLOCK_MONOTONIC, &r0);
     ssize_t r = read(f_slots[idx].fd, rt_ptr(buf), n);
+    clock_gettime(CLOCK_MONOTONIC, &r1);
+    uint64_t dns = (uint64_t)(r1.tv_sec - r0.tv_sec) * UINT64_C(1000000000) +
+                   (uint64_t)(r1.tv_nsec - r0.tv_nsec);
+    __atomic_fetch_add(&ogd_perf_fuse_reads, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&ogd_perf_fuse_read_ns, dns, __ATOMIC_RELAXED);
     if (r < 0) {
         if (nread) st32(nread, 0);
         RET(0);
@@ -292,8 +373,27 @@ static void k_GetFileAttributesExA(X86Ctx *ctx)
     const char *raw = rt_str(A(0));
     uint32_t info = A(2);
     w_norm_path(raw, path, sizeof(path));
+    if (!path[0]) {
+        set_err(2);
+        RET(0);
+        return;
+    }
+    char norm[512];
+    uint64_t nh1 = 0, nh2 = 0;
+    ogd_neg_norm(path, norm, sizeof(norm));
+    ogd_neg_hash(norm, &nh1, &nh2);
+    pthread_mutex_lock(&f_lock);
+    int neg = ogd_neg_check_locked(norm, nh1, nh2);
+    pthread_mutex_unlock(&f_lock);
+    if (neg) {
+        set_err(2);
+        RET(0);
+        return;
+    }
     struct stat st;
-    if (!path[0] || stat(path, &st) != 0) {
+    __atomic_fetch_add(&ogd_perf_fuse_stats, 1, __ATOMIC_RELAXED);
+    if (stat(path, &st) != 0) {
+        if (errno == ENOENT) ogd_neg_record(norm, nh1, nh2);
         set_err(2);
         RET(0);
         return;
@@ -312,6 +412,10 @@ static void k_CreateDirectoryA(X86Ctx *ctx)
     char path[512];
     w_norm_path(rt_str(A(0)), path, sizeof(path));
     if (path[0] && mkdir(path, 0755) == 0) {
+        pthread_mutex_lock(&f_lock);
+        memset(ogd_neg_dir_cache, 0, sizeof(ogd_neg_dir_cache));
+        memset(ogd_neg_cache, 0, sizeof(ogd_neg_cache));
+        pthread_mutex_unlock(&f_lock);
         set_err(0);
         RET(1);
     } else {
