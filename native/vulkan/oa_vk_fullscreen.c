@@ -1,16 +1,15 @@
-#include "title_cover.h"
 #include "display_android.h"
-/* oa_vk.c: the subset of Direct3D 11 and DXGI that koa.exe uses, implemented on Vulkan 1.3.
+/* oa_vk_fullscreen.c: Direct3D 11 and DXGI backend for Open Grim Dawn on Vulkan 1.3.
    Built as d3d11.dll. Anything not implemented logs its name once to oa_vk.log and returns E_NOTIMPL. */
 #define WIN32_LEAN_AND_MEAN
 #include "oa_android_win.h"
 #include "rt.h"
 #include <android/native_window.h>
-#ifndef __APPLE__
-#include <malloc.h>
-#endif
 #ifdef __ANDROID__
 #include <android/log.h>
+#endif
+#ifndef __APPLE__
+#include <malloc.h>
 #endif
 #include <pthread.h>
 #include <stdarg.h>

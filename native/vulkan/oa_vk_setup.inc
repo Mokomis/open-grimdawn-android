@@ -103,7 +103,7 @@ static int init_vulkan(void) {
     gipa = (PFN_vkGetInstanceProcAddr)GetProcAddress(lib, "vkGetInstanceProcAddr");
     create = (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
     app.apiVersion = VK_API_VERSION_1_3;
-    app.pApplicationName = "Opem Amalur";
+    app.pApplicationName = "Open Grim Dawn";
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = 2;
     ici.ppEnabledExtensionNames = IEXT;
@@ -114,7 +114,6 @@ static int init_vulkan(void) {
         VkExtensionProperties *available=calloc(instance_count,sizeof(*available));
         if(available && instance_extensions(NULL,&instance_count,available)==VK_SUCCESS){
             for(uint32_t j=0;j<instance_count;++j){
-                hdr_colorspace |= !strcmp(available[j].extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
                 instance_maintenance|=!strcmp(available[j].extensionName,VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
                 instance_cap2|=!strcmp(available[j].extensionName,VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
             }
@@ -125,7 +124,6 @@ static int init_vulkan(void) {
         IEXT[ici.enabledExtensionCount++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
         IEXT[ici.enabledExtensionCount++] = VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME;
     }
-    if(hdr_colorspace) IEXT[ici.enabledExtensionCount++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
 
     if (create(&ici, NULL, &g_instance)) { logf_("vkCreateInstance failed"); return 0; }
 #define X(f) p##f = (PFN_##f)gipa(g_instance, #f);
@@ -164,17 +162,10 @@ static int init_vulkan(void) {
     pvkGetPhysicalDeviceQueueFamilyProperties(g_phys, &n, qf);
     for (i = 0; i < n; i++)
         if (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) { g_qfam = i; break; }
-    short_render_waits = renderer_option("veil-short-render-waits", 1);
-    prepare_shader_variants = renderer_option("veil-shader-preparation", 1);
-    record_shader_variants = renderer_option("veil-record-shaders", 1);
+    short_render_waits = 1;
+    prepare_shader_variants = 1;
+    record_shader_variants = 1;
     logf_("RENDER_WAITS short=%d", short_render_waits);
-    unsigned timestamp_bits = qf[g_qfam].timestampValidBits;
-    if (timestamp_bits && renderer_option("veil-gpu-timing", 0)) {
-        gpu_timing_log = open_renderer_file(".oa-pacing-benchmark/gpu-timing.csv", "w");
-        gpu_timestamp_period = prop.limits.timestampPeriod;
-        gpu_timestamp_mask = UINT64_MAX >> (64 - timestamp_bits);
-        if (gpu_timing_log) fputs("frame,submit_time_ns,gpu_us\n", gpu_timing_log);
-    }
     pvkGetPhysicalDeviceFormatProperties(g_phys, VK_FORMAT_D24_UNORM_S8_UINT, &fp);
     if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) g_d24s8 = VK_FORMAT_D32_SFLOAT_S8_UINT;
     pvkGetPhysicalDeviceFormatProperties(g_phys, VK_FORMAT_D16_UNORM, &fp);
@@ -225,13 +216,12 @@ static int init_vulkan(void) {
     dci.enabledExtensionCount = 1;
     dci.ppEnabledExtensionNames = device_extensions;
     uint32_t extension_count = 0;
-    int has_map2 = 0, has_placed = 0, has_maintenance=0, has_metadata=0;
+    int has_map2 = 0, has_placed = 0, has_maintenance=0;
     int has_dyn_render = 0, has_ext_dyn = 0, has_fmt_list_ext = 0, has_ds_resolve = 0, has_rp2 = 0, has_portability = 0;
     if (!pvkEnumerateDeviceExtensionProperties(g_phys, NULL, &extension_count, NULL) && extension_count) {
         VkExtensionProperties *extensions = calloc(extension_count, sizeof(*extensions));
         if (extensions && !pvkEnumerateDeviceExtensionProperties(g_phys, NULL, &extension_count, extensions)) {
             for (uint32_t j = 0; j < extension_count; ++j) {
-                has_metadata |= !strcmp(extensions[j].extensionName, VK_EXT_HDR_METADATA_EXTENSION_NAME);
                 has_maintenance |= !strcmp(extensions[j].extensionName,VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
                 has_map2 |= !strcmp(extensions[j].extensionName, VK_KHR_MAP_MEMORY_2_EXTENSION_NAME);
                 has_placed |= !strcmp(extensions[j].extensionName, VK_EXT_MAP_MEMORY_PLACED_EXTENSION_NAME);
@@ -316,8 +306,6 @@ static int init_vulkan(void) {
             maintenance_enabled=1;
         }
     }
-    if (hdr_colorspace && has_metadata)
-        device_extensions[dci.enabledExtensionCount++] = VK_EXT_HDR_METADATA_EXTENSION_NAME;
     logf_("WINDOW maintenance extension=%d feature=%u instance_dependencies=%d enabled=%d",
           has_maintenance,maintenance.swapchainMaintenance1,(instance_maintenance && instance_cap2),maintenance_enabled);
     {
@@ -349,7 +337,7 @@ static int init_vulkan(void) {
                     else f2.pNext = &ext_dyn_state;
                 }
             }
-            g_map_alignment = 0;maintenance_enabled=0;has_metadata=0;
+            g_map_alignment = 0;maintenance_enabled=0;
             r = pvkCreateDevice(g_phys, &dci, NULL, &g_dev);
         }
         if (r) { logf_("vkCreateDevice failed %d", r); return 0; }
@@ -363,8 +351,6 @@ static int init_vulkan(void) {
         pvkCmdEndRendering = (PFN_vkCmdEndRendering)pvkGetDeviceProcAddr(g_dev, "vkCmdEndRenderingKHR");
     if (!pvkCmdBindVertexBuffers2)
         pvkCmdBindVertexBuffers2 = (PFN_vkCmdBindVertexBuffers2)pvkGetDeviceProcAddr(g_dev, "vkCmdBindVertexBuffers2EXT");
-    if (hdr_colorspace && has_metadata)
-        hdr_set_metadata = (PFN_vkSetHdrMetadataEXT)pvkGetDeviceProcAddr(g_dev, "vkSetHdrMetadataEXT");
     if (g_map_alignment)
         g_map_placed = (PFN_vkMapMemory2KHR)pvkGetDeviceProcAddr(g_dev, "vkMapMemory2KHR");
     g_dynamic_map_mode = g_map_placed != NULL;

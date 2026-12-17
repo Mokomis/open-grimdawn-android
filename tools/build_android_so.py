@@ -9,10 +9,6 @@ import subprocess
 import sys
 
 REPO = Path(__file__).resolve().parents[1]
-EXTERNAL_HEADERS = Path(os.environ.get(
-    "OGD_EXTERNAL_HEADERS_DIR",
-    str(REPO.parent / "open-amalur-android"),
-))
 LIFTED_MODS = ("direct3d11", "directinput", "ds8sound", "engine", "game", "grimdawn")
 
 
@@ -102,9 +98,9 @@ def main() -> None:
         "-I", str(ndk / "sources/android/native_app_glue"),
     ]
     for opt_inc in (
-        EXTERNAL_HEADERS / "native/dxvk/include/native/windows",
-        EXTERNAL_HEADERS / "native/dxvk/include/native/directx",
-        EXTERNAL_HEADERS / "native/dependencies/vulkan/include",
+        REPO / "native/third_party/include/windows",
+        REPO / "native/third_party/include/directx",
+        REPO / "native/third_party/include/vulkan",
     ):
         if opt_inc.is_dir():
             inc_common.extend(["-I", str(opt_inc)])
@@ -130,7 +126,7 @@ def main() -> None:
         obj = rt_dir / obj_name
         flags = common + [
             "-O3", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
-            "-DOGD_USE_VULKAN_BACKEND", "-DOA_X86_APPROX_PROFILE",
+            "-DOGD_USE_VULKAN_BACKEND",
         ] + inc_common
         jobs.append((src, obj, flags, ()))
 
@@ -146,7 +142,7 @@ def main() -> None:
         obj = rt_dir / obj_name
         flags = common + [
             "-O3", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
-            "-Wno-sign-compare", "-DOGD_USE_VULKAN_BACKEND", "-DOA_X86_APPROX_PROFILE",
+            "-Wno-sign-compare", "-DOGD_USE_VULKAN_BACKEND",
         ] + inc_common
         jobs.append((src, obj, flags, ()))
 
@@ -154,14 +150,14 @@ def main() -> None:
     jobs.append((
         REPO / "native/vulkan/graphics_android.c",
         rt_dir / "graphics_android.o",
-        common + ["-O3", "-ffp-contract=off", "-DOGD_USE_VULKAN_BACKEND", "-DOA_X86_APPROX_PROFILE",
+        common + ["-O3", "-ffp-contract=off", "-DOGD_USE_VULKAN_BACKEND",
                   "-Wno-unused-function", "-Wno-unused-parameter"] + inc_common,
         tuple(vk_incs),
     ))
     jobs.append((
         REPO / "native/vulkan/oa_vk_fullscreen.c",
         rt_dir / "oa_vk_fullscreen.o",
-        common + ["-O3", "-ffp-contract=off", "-DOGD_USE_VULKAN_BACKEND", "-DOA_X86_APPROX_PROFILE",
+        common + ["-O3", "-ffp-contract=off", "-DOGD_USE_VULKAN_BACKEND",
                   '-DOA_BUILD_PROFILE="O3-SAFE-SURFACE"', "-Wno-unused-function", "-Wno-unused-parameter"] + inc_common,
         tuple(vk_incs),
     ))
@@ -220,7 +216,7 @@ def main() -> None:
             fp_flag = "-ffp-contract=off"
             obj = mod_obj_dir / (src.stem + ".o")
             flags = common + [
-                opt, fp_flag, "-DOA_X86_APPROX_PROFILE", tso_flag, "-DX86_FLOAT_PLAIN=1",
+                opt, fp_flag, tso_flag, "-DX86_FLOAT_PLAIN=1",
                 "-fvisibility=hidden", "-fno-semantic-interposition",
                 "-Wno-unused-label", "-Wno-unused-variable", "-Wno-unused-parameter",
             ] + lifted_inc

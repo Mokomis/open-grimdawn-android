@@ -674,11 +674,6 @@ static void k_GetSystemTimeAsFileTime(X86Ctx *ctx)
     st32(ARG(0) + 4, (uint32_t)(t >> 32));
 }
 
-void rt_ue_fov_tick(void); /* rt_ue3.c: settings applied on the game thread between frames */
-void rt_ue_bones_tick(void); /* rt_ue3.c: ME_PC_UE_BONES diagnostics */
-void rt_ue_achievements_tick(void); /* rt_ue3.c: hooks the game's achievement functions */
-void rt_ue_font_tick(void); /* rt_ue3.c: the PS button font */
-
 #ifdef __ANDROID__
 #include <unistd.h>
 /* The game's threads wait for each other in loops around Sleep(0): 540 000 calls a second, two big cores
@@ -700,11 +695,6 @@ static void sleep_zero(void) { host_sleep_ms(0); }
 
 static void k_Sleep(X86Ctx *ctx)
 {
-    rt_ue_fov_tick();
-    rt_ue_bones_tick();
-    rt_ue_achievements_tick();
-    rt_ue_font_tick();
-    { extern void rt_ue_aspect_tick(void); rt_ue_aspect_tick(); }
     if (ARG(0)) host_sleep_ms(ARG(0));
     else sleep_zero();
 }
@@ -772,8 +762,6 @@ static void k_TerminateProcess(X86Ctx *ctx)
     rt_log("guest TerminateProcess(%u)", ARG(1));
     exit((int)ARG(1));
 }
-
-void rt_ue_debug_throw(X86Ctx *ctx); /* rt_ue3.c */
 
 /* ---- structured exceptions: the x86 fs:[0] chain of EXCEPTION_REGISTRATION {next, handler}.
    The handlers are guest code (msvcr80's __CxxFrameHandler3 / _except_handler4); a handler that
@@ -885,7 +873,6 @@ static void k_RaiseException(X86Ctx *ctx)
         } else {
             rt_log("C++ throw %s (object %#x, return %#x)", type, object, ld32(ctx->esp));
         }
-        rt_ue_debug_throw(ctx);
     }
     seh_dispatch(ctx, ARG(0), ARG(1) & 1, ARG(2), ARG(3));
 }

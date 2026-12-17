@@ -53,53 +53,6 @@ void oa_vk_restore_constant_shadow(void *resource) {
     if (o->kind == K_BUFFER) restore_upload_shadow((oa_buffer*)o);
 }
 
-int oa_vk_guest_discard_upload(void *context, void *resource, uint32_t written,
-                               uint32_t *guest, uint32_t *bytes) {
-    obj *o = resource;
-    if (context != g_ctx || o->kind != K_BUFFER || !g_cur)
-        return 0;
-    oa_buffer *b = resource;
-    oa_frame *f = g_cur;
-    if (!b->ring || b->upload_mapped || b->shadow_mapped || written > b->size || written < 64 ||
-        b->size - written > written || f->ring_cur || !f->rings[0].guest ||
-        f->upload_owner_count == UPLOAD_OWNERS)
-        return 0;
-    const uint32_t alignment = (uint32_t)g_ubo_align;
-    const uint32_t next = (f->ring_off + alignment - 1) & ~(alignment - 1);
-    if (b->size > RING_SIZE - next)
-        return 0;
-
-    uint8_t *target = ring_alloc(b->size, &b->ring_buf, &b->ring_off);
-    if (written < b->size) {
-        /* Preserve the old shadow tail for games that discard only a prefix. */
-        const uint8_t *previous = b->upload_data ? b->upload_data : b->shadow;
-        memcpy(target + written, previous + written, b->size - written);
-        upload_preserved_bytes += b->size - written;
-    }
-    forget_upload(b);
-    b->upload_data = target;
-    b->upload_owner = &f->upload_owners[f->upload_owner_count++];
-    *b->upload_owner = b;
-    b->upload_mapped = 1;
-    b->upload_written = written;
-    *guest = f->rings[0].guest + b->ring_off;
-    *bytes = b->size;
-    return 1;
-}
-
-int oa_vk_finish_discard_upload(void *context, void *resource) {
-    obj *o = resource;
-    if (context != g_ctx || o->kind != K_BUFFER)
-        return 0;
-    oa_buffer *b = resource;
-    if (!b->upload_mapped)
-        return 0;
-    b->upload_mapped = 0;
-    b->ring_frame = g_frame;
-    b->dirty = 0;
-    return 1;
-}
-
 int oa_vk_guest_constant_map(void*resource,const void*data,size_t bytes,uint32_t*guest){
  obj*o=resource;if(o->kind!=K_BUFFER)return 0;oa_buffer*b=(oa_buffer*)o;
  if(b->ring){

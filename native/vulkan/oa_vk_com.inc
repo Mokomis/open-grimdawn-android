@@ -92,7 +92,6 @@ typedef struct {
     uint32_t *recipe_code;
     uint32_t recipe_bytes;
     uint32_t hash;
-    unsigned cart_particle;
     uint32_t af_textures[16];
 } oa_shader;
 
@@ -235,7 +234,7 @@ static uint64_t shader_recipe_id(const void *bytes, size_t length)
 
 static FILE *open_renderer_file(const char *name, const char *mode)
 {
-    const char *root = getenv("OA_OFFLINE_ROOT");
+    const char *root = getenv("OGD_GAME_ROOT");
     if (!root || !*root) return NULL;
     char path[4096];
     int length = snprintf(path, sizeof(path), "%s/%s", root, name);

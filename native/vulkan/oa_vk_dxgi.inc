@@ -164,24 +164,8 @@ static VkResult create_swapchain(oa_chain *s) {
         if (fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM && found_fmt < 0) found_fmt = (int)i;
     }
     if (found_fmt >= 0) selected = (uint32_t)found_fmt;
-    if (hdr_requested && hdr_colorspace && (cap.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
-        for (i = 0; i < n; ++i) {
-            VkFormat format = fmts[i].format;
-            if (fmts[i].colorSpace != VK_COLOR_SPACE_HDR10_ST2084_EXT ||
-                (format != VK_FORMAT_A2B10G10R10_UNORM_PACK32 && format != VK_FORMAT_A2R10G10B10_UNORM_PACK32))
-                continue;
-            if (!hdr_output_pipeline(format) || !hdr_texture_view(s->back)) continue;
-            selected = i;
-            break;
-        }
-    }
     s->swap_fmt = fmts[selected].format;
     ci.imageColorSpace = fmts[selected].colorSpace;
-    int hdr_format = ci.imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT;
-    if (hdr_requested && !hdr_format) {
-        logf_("HDR unavailable on this surface: colorspace_extension=%d usage=%#x formats=%u", hdr_colorspace, cap.supportedUsageFlags, n);
-        for (i = 0; i < n; ++i) logf_("HDR surface offer format=%d colorspace=%d", fmts[i].format, fmts[i].colorSpace);
-    }
     s->extent = cap.currentExtent;
     if (s->extent.width == UINT32_MAX) {
         extern int oa_android_buffer_width(void), oa_android_buffer_height(void);
@@ -202,7 +186,7 @@ static VkResult create_swapchain(oa_chain *s) {
     VkImageUsageFlags sdr_usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (cap.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
         sdr_usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    ci.imageUsage = hdr_format ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : sdr_usage;
+    ci.imageUsage = sdr_usage;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     /* The original engine renders upright Android window coordinates; it does
        not pre-rotate pixels into the display's native portrait orientation. */
@@ -229,11 +213,6 @@ static VkResult create_swapchain(oa_chain *s) {
         result=oa_present_replace(&s->present,&g_present_ops,g_dev,&ci);
     }
     if(result!=VK_SUCCESS){logf_("PRESENT swapchain failed %d (retired-handle retry forbidden)",result);return result;}
-    hdr_active = hdr_format;
-    if (hdr_active) hdr_metadata(s->present.current->handle);
-    logf_("HDR actual=%d requested=%d colorspace=%d format=%d engine=%ux%u surface=%ux%u frame=%llu",
-          hdr_active, hdr_requested, ci.imageColorSpace, s->swap_fmt, s->w, s->h,
-          s->extent.width, s->extent.height, (unsigned long long)g_frame);
     s->present_mode=ci.presentMode;
     s->configured_transform=ci.preTransform;
     logf_("PRESENT swapchain %ux%u format=%d mode=%d requested_images=%u actual_images=%u caps=%u..%u",
@@ -427,75 +406,17 @@ static void pipeline_cache_maybe_save(uint64_t frame);
 static uint64_t g_frames_shown;
 static int64_t g_t_wait, g_t_acquire, g_t_submit, g_t_qsub, g_t_qpres;
 void oa_perf_frame(uint64_t,unsigned,unsigned);
-#include "oa_waterfall.inc"
 
-#include "oa_thermal.h"
-extern int veil_tablet_gameplay_active(void);
 extern int rt_android_is_foreground(void);
-
-static int poll_offline_digit(const char *root, const char *name, int min_ch, int max_ch)
-{
-    char path[4096];
-    if (!root || snprintf(path, sizeof(path), "%s/%s", root, name) >= (int)sizeof(path))
-        return 0;
-    FILE *file = fopen(path, "r");
-    if (!file) return 0;
-    int ch = fgetc(file);
-    fclose(file);
-    return (ch >= min_ch && ch <= max_ch) ? (ch - '0') : 0;
-}
-
-static unsigned poll_fixed_3d_scale(void)
-{
-    static uint64_t next_poll;
-    const char *root = getenv("OA_OFFLINE_ROOT");
-    if (g_frame >= next_poll) {
-        next_poll = g_frame + 180;
-        sgsr2_force_v1 = poll_offline_digit(root, "veil-sgsr-v1", '1', '1');
-        sgsr2_no_jitter = poll_offline_digit(root, "veil-sgsr-nojit", '1', '1');
-    }
-    return (unsigned)veil_3d_scale_level(root);
-}
 
 static void update_render_resolution(oa_chain *s, uint64_t now, int presented)
 {
-    unsigned fixed_level = (hdr_active || hdr_requested) ? 0 : poll_fixed_3d_scale();
-    if (!presented || !rt_android_is_foreground()) {
-        oa_resolution_reset(&s->resolution_timing);
-        return;
+    (void)now;
+    (void)presented;
+    if (render_region_level != OA_RESOLUTION_FULL) {
+        render_region_level = OA_RESOLUTION_FULL;
+        ++af_generation;
     }
-
-    int enabled = veil_dynamic_resolution_enabled() && !hdr_active && !hdr_requested;
-    if (!enabled) oa_resolution_reset(&s->resolution_timing);
-    if (!fixed_level && enabled && (!veil_tablet_gameplay_active() || now < s->region_ready_after)) {
-        oa_resolution_reset(&s->resolution_timing);
-        return;
-    }
-
-    unsigned level = fixed_level ? fixed_level
-                                 : (enabled ? oa_resolution_next(&s->resolution_timing, now, render_region_level)
-                                            : OA_RESOLUTION_FULL);
-    if (!fixed_level && enabled && veil_resolution_heat_response_enabled()) {
-        static OaThermal thermal;
-        unsigned previous = thermal.floor;
-        unsigned floor = oa_thermal_poll(&thermal, now);
-        if (floor != previous)
-            logf_("THERMAL floor %u -> %u status=%d headroom=%.2f", previous, floor,
-                  thermal.last_status, (double)thermal.last_headroom);
-        if (level < floor) level = floor;
-    }
-    if (level == render_region_level) return;
-    unsigned width = oa_resolution_dimension(s->w, level);
-    unsigned height = oa_resolution_dimension(s->h, level);
-    if (level != OA_RESOLUTION_FULL && (width < 640 || height < 360)) return;
-    logf_("DYNAMIC_RESOLUTION region %ux%u -> %ux%u time_ns=%llu",
-          oa_resolution_dimension(s->w, render_region_level),
-          oa_resolution_dimension(s->h, render_region_level),
-          width, height, (unsigned long long)now);
-    render_region_level = level;
-    ++af_generation;
-    s->region_step_time = now;
-    s->region_ready_after = now + 1000000000ull;
     oa_resolution_reset(&s->resolution_timing);
 }
 
@@ -518,9 +439,7 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     end_rendering(c);
     flush_pending_clear(f->cmd, s->back);
     QueryPerformanceCounter(&q0);
-    hdr_poll(s);
     af_poll();
-    oa_waterfall_render(s, f, c);
     uint64_t window_generation;
     ANativeWindow *window=oa_android_present_lock(&window_generation);
     r=present_ensure_window(s,window,window_generation);
@@ -575,26 +494,8 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
         rt_fatal("Vulkan acquire failed before blit/submission: %d",acquired.result);
     if(acquired.valid){
         idx=acquired.index;
-    if (hdr_active) {
-        veil_title_presented(0);
-        hdr_render_present(s, f, idx);
-    } else {
     OaViewport viewport = oa_centered_viewport(s->extent.width, s->extent.height, s->w, s->h);
-    OaViewport crop = oa_title_crop(s->extent.width, s->extent.height, s->w, s->h);
-    int cover = VEIL_COVER_NONE;
-    if (crop.width < (int)s->w) {
-        if (veil_options_is_visible())
-            cover = VEIL_COVER_OPTIONS;
-        else if (veil_title_is_visible())
-            cover = VEIL_COVER_TITLE;
-    }
     int src_x = 0, src_w = (int)s->w, src_h = (int)s->h;
-    if (cover) {
-        src_x = cover == VEIL_COVER_TITLE ? crop.x : 0;
-        src_w = crop.width;
-        viewport = (OaViewport){.width = (int)s->extent.width, .height = (int)s->extent.height};
-    }
-    veil_title_presented(cover);
     extern int ogd_oled_mode(void);
     extern int ogd_vmouse_get(float *out_x, float *out_y);
     int upscale_mode = veil_upscaler_mode(NULL);
@@ -656,7 +557,6 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     }
     image_layout(f->cmd, s->present.current->images[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
-    }
     if (s->present.current && s->present.current->images && s->present.current->views) {
         oa_imgui_render(s, f, idx);
     }
@@ -686,7 +586,6 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
         rt_fatal("Vulkan queue submit failed; frame fence not armed: %d",r);
     }
     f->submitted=1;
-    oa_npu_on_frame_submitted_locked();
     ++g_present_submitted;
     oa_present_submitted(&s->present,&acquired,g_frame);
     if(acquired.valid){

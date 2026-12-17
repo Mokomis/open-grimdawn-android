@@ -175,14 +175,11 @@ void load_settings_from_ini() {
                 if (!strcasecmp(v, "sgsr") || !strcasecmp(v, "sgsr1")) cfg.upscaler = 1;
                 else if (!strcasecmp(v, "fsr") || !strcasecmp(v, "fsr1")) cfg.upscaler = 2;
                 else if (!strcasecmp(v, "sgsr2")) cfg.upscaler = 3;
-                else if (!strcasecmp(v, "npu")) cfg.upscaler = 4;
                 else cfg.upscaler = 0;
             } else if (!strcasecmp(k, "3d_scale")) {
-                cfg.scale_3d = atoi(v);
-                if (cfg.scale_3d < 0) cfg.scale_3d = 0;
-                if (cfg.scale_3d > 3) cfg.scale_3d = 3;
+                cfg.scale_3d = 0;
             } else if (!strcasecmp(k, "dynamic_res")) {
-                cfg.dynamic_res = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
+                cfg.dynamic_res = 0;
             } else if (!strcasecmp(k, "oled_mode")) {
                 if (!strcasecmp(v, "0") || !strcasecmp(v, "off")) cfg.oled_mode = 0;
                 else if (!strcasecmp(v, "2") || !strcasecmp(v, "aces")) cfg.oled_mode = 2;
@@ -239,8 +236,8 @@ void save_settings_to_ini() {
     build_ini_path(path, sizeof(path));
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
 
-    static const char *const kUpscalerNames[] = {"none", "sgsr", "fsr1", "sgsr2", "npu"};
-    const char *up_name = (g_cfg.upscaler >= 0 && g_cfg.upscaler <= 4) ? kUpscalerNames[g_cfg.upscaler] : "none";
+    static const char *const kUpscalerNames[] = {"none", "sgsr", "fsr1", "sgsr2"};
+    const char *up_name = (g_cfg.upscaler >= 0 && g_cfg.upscaler <= 3) ? kUpscalerNames[g_cfg.upscaler] : "none";
     const char *pm_name = g_cfg.present_mode ? "mailbox" : "fifo";
 
     FILE *f = fopen(tmp, "w");
@@ -248,8 +245,8 @@ void save_settings_to_ini() {
     if (f) {
         fprintf(f, "# OpenGrimDawn Android configuration\n");
         fprintf(f, "upscaler = %s\n", up_name);
-        fprintf(f, "3d_scale = %d\n", g_cfg.scale_3d);
-        fprintf(f, "dynamic_res = %d\n", g_cfg.dynamic_res ? 1 : 0);
+        fprintf(f, "3d_scale = 0\n");
+        fprintf(f, "dynamic_res = 0\n");
         fprintf(f, "oled_mode = %d\n", g_cfg.oled_mode);
         fprintf(f, "fps_cap = %d\n", g_cfg.fps_cap);
         fprintf(f, "camera_smooth = %d\n", g_cfg.camera_smooth);
@@ -486,9 +483,9 @@ void draw_graphics_tab() {
 
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Quick Performance Presets");
     if (ImGui::Button("Low (Budget)", ImVec2(205.0f, 38.0f))) {
-        g_cfg.upscaler = 1;
-        g_cfg.scale_3d = 2;
-        g_cfg.dynamic_res = 1;
+        g_cfg.upscaler = 0;
+        g_cfg.scale_3d = 0;
+        g_cfg.dynamic_res = 0;
         g_cfg.oled_mode = 0;
         g_cfg.af_mode = 0;
         g_cfg.cas_sharpness = 0.0f;
@@ -500,9 +497,9 @@ void draw_graphics_tab() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Medium (Balanced)", ImVec2(275.0f, 38.0f))) {
-        g_cfg.upscaler = 1;
-        g_cfg.scale_3d = 1;
-        g_cfg.dynamic_res = 1;
+        g_cfg.upscaler = 0;
+        g_cfg.scale_3d = 0;
+        g_cfg.dynamic_res = 0;
         g_cfg.oled_mode = 0;
         g_cfg.af_mode = 1;
         g_cfg.cas_sharpness = 0.25f;
@@ -549,26 +546,15 @@ void draw_graphics_tab() {
         "None (Native)",
         "SGSR v1 (Spatial)",
         "FSR 1.0 (EASU + RCAS)",
-        "SGSR v2 (Temporal)",
-        "NPU QuickSRNet"
+        "SGSR v2 (Temporal)"
     };
+    if (g_cfg.upscaler < 0 || g_cfg.upscaler > 3) g_cfg.upscaler = 0;
     ImGui::SetNextItemWidth(560.0f);
-    if (ImGui::Combo("Upscaler", &g_cfg.upscaler, kUpscalers, 5)) changed = true;
+    if (ImGui::Combo("Upscaler", &g_cfg.upscaler, kUpscalers, 4)) changed = true;
 
-    static const char *const kScales[] = {
-        "100% Native",
-        "83% Balanced (5/6)",
-        "67% Performance (4/6)",
-        "50% Ultra Perf (3/6)"
-    };
-    ImGui::SetNextItemWidth(560.0f);
-    if (ImGui::Combo("3D Render Scale", &g_cfg.scale_3d, kScales, 4)) changed = true;
-
-    bool dyn = g_cfg.dynamic_res != 0;
-    if (ImGui::Checkbox("Dynamic Resolution Scaling", &dyn)) {
-        g_cfg.dynamic_res = dyn ? 1 : 0;
-        changed = true;
-    }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextUnformatted("3D Render Scale is locked at 100% Native for visual stability.");
+    ImGui::PopStyleColor();
 
     static const char *const kOled[] = {
         "Off (Original Gamma)",

@@ -274,7 +274,7 @@ int host_list_dir(const char *path, void (*fn)(void *u, const char *name), void 
     return 1;
 }
 
-/* ---- Compatibility symbols for copied Amalur runtime modules ---- */
+/* ---- Compatibility symbols for copied runtime modules ---- */
 int oa_diagnostics_enabled = 0;
 
 __attribute__((weak))
@@ -286,13 +286,3 @@ int rt_stub_for(const char *dll, const char *name, HleFn *fn, uint8_t *nargs, in
 
 __attribute__((weak)) void oa_initialize_new_thread_tls(RtThread *t) { (void)t; }
 __attribute__((weak)) void rt_file_close(uint32_t h) { (void)h; }
-__attribute__((weak)) void rt_ue_fov_tick(void) {}
-__attribute__((weak)) void rt_ue_bones_tick(void) {}
-__attribute__((weak)) void rt_ue_achievements_tick(void) {}
-__attribute__((weak)) void rt_ue_font_tick(void) {}
-__attribute__((weak)) void rt_ue_aspect_tick(void) {}
-__attribute__((weak)) void rt_ue_debug_throw(X86Ctx *ctx) { (void)ctx; }
-__attribute__((weak)) void rt_ue_dump_names(const char *pattern) { (void)pattern; }
-__attribute__((weak)) void rt_ue_fov_probe(void) {}
-__attribute__((weak)) void rt_ue_script_call(X86Ctx *ctx) { (void)ctx; }
-__attribute__((weak)) int rt_ue_font_page(X86Ctx *ctx) { (void)ctx; return 0; }

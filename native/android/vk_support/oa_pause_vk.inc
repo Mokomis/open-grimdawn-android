@@ -235,7 +235,7 @@ static void oa_pause_render(oa_chain *chain, oa_frame *frame)
     long draws = g_n_draw - last_draws;
     last_draws = g_n_draw;
     oa_pause_frame((unsigned)draws);
-    if (!oa_pause_visible() || !chain->back || !chain->w || !chain->h || hdr_active) return;
+    if (!oa_pause_visible() || !chain->back || !chain->w || !chain->h) return;
     if (!initialized) {
         initialized = pause_init(chain->back->vkfmt) ? 1 : -1;
         logf_("PROTOTYPE_PAUSE Vulkan init=%d", initialized);

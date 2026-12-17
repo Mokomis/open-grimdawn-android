@@ -359,8 +359,7 @@ void rt_android_set_window(ANativeWindow *w)
 ANativeWindow *rt_android_window(void) { return surface; }
 void rt_android_set_foreground(int in_front) { app_in_front = in_front; }
 int rt_android_is_foreground(void) { return atomic_load(&app_in_front); }
-void rt_ue_request_turn(int degrees); /* rt_ue3.c */
-void rt_android_turn(int degrees) { rt_ue_request_turn(degrees); }
+void rt_android_turn(int degrees) { (void)degrees; }
 
 void rt_dinput_push_key(uint8_t scan, int down);
 static uint8_t key_down_state[256];
@@ -544,8 +543,7 @@ void rt_android_pad(uint32_t index, int connected, uint16_t buttons, uint8_t lt,
 
 void rt_android_set_fov(float degrees)
 {
-    extern void rt_ue_set_fov(float degrees);
-    rt_ue_set_fov(degrees);
+    (void)degrees;
 }
 
 void rt_android_pad_rumble(uint32_t index, uint16_t *left, uint16_t *right)
@@ -567,13 +565,10 @@ uint32_t host_pad_get(uint32_t index, uint8_t state[16])
 
 uint32_t host_pad_rumble(uint32_t index, uint16_t left, uint16_t right)
 {
-    extern void veil_tablet_wake_input(void);
     pthread_mutex_lock(&pad_lock);
     int connected = index < 4 && pad_connected[index];
-    int changed = 0;
     int started = 0;
     if (connected) {
-        changed = pad_rumble[index][0] != left || pad_rumble[index][1] != right;
         started = (left || right) && !pad_rumble[index][0] && !pad_rumble[index][1];
         pad_rumble[index][0] = left;
         pad_rumble[index][1] = right;
@@ -581,7 +576,6 @@ uint32_t host_pad_rumble(uint32_t index, uint16_t left, uint16_t right)
     pthread_mutex_unlock(&pad_lock);
     if (started) __android_log_print(ANDROID_LOG_INFO, "VeilRumble", "Game requested rumble on pad %u, left=%u right=%u",
                                      index, left, right);
-    if (changed) veil_tablet_wake_input();
     return connected ? 0 : 1167u;
 }
 

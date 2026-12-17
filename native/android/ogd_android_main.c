@@ -274,28 +274,14 @@ uint32_t rt_user32_guest_hwnd(void *host_hwnd)
 int oa_android_buffer_width(void)  { return atomic_load(&g_buf_width); }
 int oa_android_buffer_height(void) { return atomic_load(&g_buf_height); }
 
-void rt_ue_request_turn(int degrees) { (void)degrees; }
-void rt_ue_set_fov(float degrees)    { (void)degrees; }
-void veil_tablet_wake_input(void)    {}
-int veil_tablet_gameplay_active(void) { return 1; }
-
 /* ---- Runtime compatibility hooks for rt_core / rt_sync / rt_kernel32 ---- */
 int oa_diagnostics_enabled = 0;
-void rt_ue_fov_tick(void) {}
-void rt_ue_bones_tick(void) {}
-void rt_ue_achievements_tick(void) {}
-void rt_ue_font_tick(void) {}
-void rt_ue_aspect_tick(void) {}
-void rt_ue_debug_throw(X86Ctx *ctx) { (void)ctx; }
-void rt_ue_dump_names(const char *pattern) { (void)pattern; }
-void rt_ue_fov_probe(void) {}
 
-/* ---- Vulkan performance flags & Amalur UI stubs not used by Grim Dawn ---- */
+/* ---- Vulkan performance flags ---- */
 int oa_fast_pass_batches = 1;
 int oa_fast_draw_preparation = 1;
 int oa_fast_mapping = 1;
 int oa_fast_map_registry = 1;
-int oa_direct_constant_upload = 1;
 int oa_present_headroom_mailbox = 0;
 
 static pthread_once_t g_prime_once = PTHREAD_ONCE_INIT;
@@ -580,13 +566,11 @@ static void ogd_scaling_poll_all(int *out_up, int *out_scale, int *out_dyn,
                     if (!strcasecmp(v, "sgsr")) up = 1;
                     else if (!strcasecmp(v, "fsr1")) up = 2;
                     else if (!strcasecmp(v, "sgsr2")) up = 3;
-                    else if (!strcasecmp(v, "npu")) up = 4;
-                    else if (!strcasecmp(v, "none")) up = 0;
-                    else up = atoi(v);
+                    else up = 0;
                 } else if (!strcasecmp(k, "3d_scale")) {
-                    scale = atoi(v);
+                    scale = 0;
                 } else if (!strcasecmp(k, "dynamic_res")) {
-                    dyn = atoi(v) ? 1 : 0;
+                    dyn = 0;
                 } else if (!strcasecmp(k, "oled_mode")) {
                     if (!strcasecmp(v, "off") || !strcasecmp(v, "none")) oled = 0;
                     else if (!strcasecmp(v, "rich") || !strcasecmp(v, "oled")) oled = 1;
@@ -906,9 +890,9 @@ __attribute__((visibility("hidden"))) void ogd_scaling_init_defaults_for_gpu(con
             fprintf(f, "fps_cap = 0\n");
         } else {
             fprintf(f, "# OpenGrimDawn Android configuration (auto: balanced)\n");
-            fprintf(f, "upscaler = sgsr\n");
-            fprintf(f, "3d_scale = 1\n");
-            fprintf(f, "dynamic_res = 1\n");
+            fprintf(f, "upscaler = none\n");
+            fprintf(f, "3d_scale = 0\n");
+            fprintf(f, "dynamic_res = 0\n");
             fprintf(f, "oled_mode = 0\n");
             fprintf(f, "af_mode = 1\n");
             fprintf(f, "cas_sharpness = 0.25\n");
@@ -928,14 +912,9 @@ __attribute__((visibility("hidden"))) void ogd_scaling_init_defaults_for_gpu(con
     ogd_scaling_mark_dirty();
 }
 
-__attribute__((visibility("hidden"))) int veil_title_is_visible(void) { return 0; }
-__attribute__((visibility("hidden"))) int veil_options_is_visible(void) { return 0; }
-__attribute__((visibility("hidden"))) void veil_title_presented(int full_screen) { (void)full_screen; }
 __attribute__((visibility("hidden"))) int veil_dynamic_resolution_enabled(void)
 {
-    int u, s, d;
-    ogd_scaling_poll(&u, &s, &d);
-    return d;
+    return 0;
 }
 __attribute__((visibility("hidden"))) int veil_resolution_heat_response_enabled(void) { return 0; }
 __attribute__((visibility("hidden"))) int veil_upscaler_mode(const char *root)
@@ -948,9 +927,7 @@ __attribute__((visibility("hidden"))) int veil_upscaler_mode(const char *root)
 __attribute__((visibility("hidden"))) int veil_3d_scale_level(const char *root)
 {
     (void)root;
-    int u, s, d;
-    ogd_scaling_poll(&u, &s, &d);
-    return s;
+    return 0;
 }
 
 struct AAsset;
@@ -965,34 +942,9 @@ void oa_pause_row_rect(unsigned row, int width, int height, float out[4])
     if (out) memset(out, 0, 16);
 }
 
-int veil_native_scaling_percent(const char *root) { (void)root; return 100; }
-int veil_native_scaling_read(const char *section, const char *key, char *value)
-{
-    (void)section; (void)key; (void)value;
-    return 0;
-}
-int veil_native_scaling_write(const char *section, const char *key, const char *value)
-{
-    (void)section; (void)key; (void)value;
-    return 0;
-}
 void veil_display_resolutions(const int *sizes, int count, int width, int height)
 {
     (void)sizes; (void)count; (void)width; (void)height;
-}
-
-typedef struct { int x, y, w, h; } VeilWaterfallRect;
-void veil_waterfall_assets(void *assets) { (void)assets; }
-const uint8_t *veil_waterfall_load(size_t size) { (void)size; return NULL; }
-int veil_waterfall_command(const char *a, const char *b, const char *c)
-{
-    (void)a; (void)b; (void)c;
-    return 0;
-}
-unsigned veil_waterfall_frame(VeilWaterfallRect *r)
-{
-    if (r) memset(r, 0, sizeof(*r));
-    return 0;
 }
 
 /* ---- Guest loader thread ---- */

@@ -524,22 +524,6 @@ static uint32_t hash_bytes(const void *p, size_t n);
 
 static void af_get_texture_pairs(oa_shader *shader, const uint32_t *spv, size_t words);
 
-static int intro_cart_camera;
-static unsigned intro_cart_particle_draws[2];
-
-__attribute__((visibility("hidden"))) void veil_intro_cart_camera(int active)
-{
-    if (__atomic_exchange_n(&intro_cart_camera, active, __ATOMIC_RELAXED) == active)
-        return;
-    unsigned depth = __atomic_exchange_n(&intro_cart_particle_draws[0], 0, __ATOMIC_RELAXED);
-    unsigned sprite = __atomic_exchange_n(&intro_cart_particle_draws[1], 0, __ATOMIC_RELAXED);
-    if (active)
-        logf_("Opening cart particle guard active");
-    else
-        logf_("Opening cart particle guard inactive, %u depth and %u sprite particle draws suppressed",
-              depth, sprite);
-}
-
 static VkShaderModule shader_module_for(oa_shader *s, int use_regions, int use_motion) {
     if (use_motion) {
         if (s->motion_module) return s->motion_module;
@@ -605,11 +589,6 @@ static HRESULT create_shader(const void *code, SIZE_T size, oa_shader **out, int
         af_get_texture_pairs(s, spv, words);
     if (kind == K_PS && s->info.texture_mask == 15 && s->info.cb_mask == 1)
         s->hash = hash_bytes(code, size);
-    if (kind == K_PS && (size == 2728 || size == 1684)) {
-        uint32_t shader = hash_bytes(code, size);
-        if (size == 2728 && shader == 0x32e7f79fu) s->cart_particle = 1;
-        if (size == 1684 && shader == 0xf587466eu) s->cart_particle = 2;
-    }
     ci.codeSize = words * 4;
     ci.pCode = spv;
     if (pvkCreateShaderModule(g_dev, &ci, NULL, &s->module)) { logf_("shader module failed"); free(spv); free(s); return E_FAIL_; }

@@ -1,4 +1,4 @@
-/* Grim Dawn Win32 / UI / Audio / Network / Steam / Third-party DLL HLE stubs. */
+/* Grim Dawn Win32 / UI / Audio / Network / Galaxy / Third-party DLL HLE stubs. */
 #include "rt.h"
 
 #include <arpa/inet.h>
@@ -1203,97 +1203,22 @@ static void s_ShellExecuteA(X86Ctx *ctx)
     RET(33); /* > 32 indicates Win32 ShellExecute success */
 }
 
-/* ---- CrashReport / StatReport / SteamAPI / GalaxyAPI ---- */
+/* ---- CrashReport / StatReport / GalaxyAPI ---- */
 static uint32_t galaxy_iface_user, galaxy_iface_friends, galaxy_iface_stats;
 static uint32_t galaxy_iface_matchmaking, galaxy_iface_networking, galaxy_iface_listener;
 static void galaxy_init(X86Ctx *ctx) { (void)ctx; rt_log("galaxy_api: Init() stub"); RET(0); }
-static uint32_t steam_iface_generic, steam_iface_utils, steam_iface_client, steam_iface_mm_servers;
-static uint32_t steam_iface_user, steam_iface_friends, steam_iface_apps, steam_iface_controller;
-static uint32_t steam_iface_userstats, steam_iface_remotestorage, steam_iface_networking;
-static void steam_ret0(X86Ctx *ctx) { (void)ctx; RET(0); }
-static void steam_ret64_0(X86Ctx *ctx) { (void)ctx; RET64(0); }
-static void steam_utils_api_completed(X86Ctx *ctx)
-{
-    if (A(2)) st8(A(2), 0);
-    RET(0);
-}
-static void steam_net_is_avail(X86Ctx *ctx)
-{
-    if (A(0)) st32(A(0), 0);
-    RET(0);
-}
-static void steam_friends_get_by_index(X86Ctx *ctx)
-{
-    uint32_t sret = A(0);
-    if (sret) st64(sret, 0);
-    RET(sret);
-}
-static void steam_ret_empty_cstr(X86Ctx *ctx)
-{
-    static uint32_t s;
-    (void)ctx;
-    if (!s) s = w_guest_cstr("");
-    RET(s);
-}
-static void steam_us_get_stat(X86Ctx *ctx)
-{
-    if (A(1)) st32(A(1), 0);
-    RET(0);
-}
-static void steam_us_get_ach(X86Ctx *ctx)
-{
-    if (A(1)) st8(A(1), 0);
-    RET(0);
-}
-static void steam_us_get_ach_time(X86Ctx *ctx)
-{
-    if (A(1)) st8(A(1), 0);
-    if (A(2)) st32(A(2), 0);
-    RET(0);
-}
-static void steam_rs_get_quota(X86Ctx *ctx)
-{
-    (void)ctx;
-    RET(0);
-}
-static void steam_rs_file_write(X86Ctx *ctx)
-{
-    rt_log("steam_api: RemoteStorage::FileWrite(\"%s\", %u) -> 0 (cloud disabled)", rt_str(A(0)), A(2));
-    RET(0);
-}
-static void steam_ctrl_analog_data(X86Ctx *ctx)
-{
-    uint32_t sret = A(0);
-    if (sret) memset(rt_ptr(sret), 0, 12);
-    RET(sret);
-}
-static void steam_ret1(X86Ctx *ctx) { (void)ctx; RET(1); }
-static void steam_get_appid(X86Ctx *ctx) { (void)ctx; RET(219990u); }
-static void steam_apps_english(X86Ctx *ctx)
-{
-    static uint32_t s;
-    (void)ctx;
-    if (!s) s = w_guest_cstr("english");
-    RET(s);
-}
-static void steam_user_get_steamid(X86Ctx *ctx)
+static void galaxy_ret0(X86Ctx *ctx) { (void)ctx; RET(0); }
+static void galaxy_get_id(X86Ctx *ctx)
 {
     uint32_t sret = A(0);
     if (sret) st64(sret, 0x0110000100000001ULL);
     RET(sret);
 }
-static void steam_friends_get_name(X86Ctx *ctx)
-{
-    static uint32_t nm;
-    (void)ctx;
-    if (!nm) nm = w_guest_cstr("Player");
-    RET(nm);
-}
 
-static uint32_t make_steam_vtbl(const char *tag, uint32_t nslots,
-                                const HleDef *overrides, size_t noverrides)
+static uint32_t make_galaxy_vtbl(const char *tag, uint32_t nslots,
+                                 const HleDef *overrides, size_t noverrides)
 {
-    uint32_t def_fn = rt_hle_thunk("steam_api.dll", "__steam_ret0_0");
+    uint32_t def_fn = rt_hle_thunk("galaxy.dll", "__galaxy_ret0_0");
     uint32_t vtbl = rt_heap_alloc(nslots * 4u, 1);
     for (uint32_t i = 0; i < nslots; i++)
         st32(vtbl + i * 4u, def_fn);
@@ -1310,364 +1235,66 @@ static uint32_t make_steam_vtbl(const char *tag, uint32_t nslots,
     return obj;
 }
 
-typedef struct {
-    uint32_t req;
-    uint32_t resp;
-    int pending;
-} SteamMmReq;
-
-static SteamMmReq g_mm_reqs[8];
-static uint32_t g_mm_next_req;
-
-static uint32_t mm_queue_req(uint32_t resp)
+static void init_galaxy_ifaces(void)
 {
-    uint32_t req = ++g_mm_next_req;
-    if (!req) req = ++g_mm_next_req;
-    for (int i = 0; i < 8; ++i) {
-        if (!g_mm_reqs[i].pending) {
-            g_mm_reqs[i].req = req;
-            g_mm_reqs[i].resp = resp;
-            g_mm_reqs[i].pending = 1;
-            return req;
-        }
-    }
-    g_mm_reqs[0].req = req;
-    g_mm_reqs[0].resp = resp;
-    g_mm_reqs[0].pending = 1;
-    return req;
-}
-
-static void steam_mm_req_list(X86Ctx *ctx)
-{
-    uint32_t resp = A(3);
-    RET(mm_queue_req(resp));
-}
-
-static void steam_mm_req_lan(X86Ctx *ctx)
-{
-    uint32_t resp = A(1);
-    RET(mm_queue_req(resp));
-}
-
-static void steam_mm_cancel(X86Ctx *ctx)
-{
-    uint32_t req = A(0);
-    for (int i = 0; i < 8; ++i) {
-        if (g_mm_reqs[i].req == req) g_mm_reqs[i].pending = 0;
-    }
-    RET(0);
-}
-
-static void steam_mm_is_refreshing(X86Ctx *ctx)
-{
-    uint32_t req = A(0);
-    int p = 0;
-    for (int i = 0; i < 8; ++i) {
-        if (g_mm_reqs[i].pending && g_mm_reqs[i].req == req) { p = 1; break; }
-    }
-    RET(p);
-}
-
-static void steam_run_callbacks(X86Ctx *ctx)
-{
-    for (int i = 0; i < 8; ++i) {
-        if (!g_mm_reqs[i].pending) continue;
-        uint32_t req = g_mm_reqs[i].req;
-        uint32_t resp = g_mm_reqs[i].resp;
-        g_mm_reqs[i].pending = 0;
-        if (resp >= 0x10000u && resp < 0xE0000000u) {
-            uint32_t vtbl = ld32(resp);
-            if (vtbl >= 0x10000u && vtbl < 0xE0000000u) {
-                uint32_t fn = ld32(vtbl + 8u); /* RefreshComplete(HServerListRequest, EMatchMakingServerResponse) */
-                if (fn >= 0x10000u) {
-                    X86Ctx saved = *ctx;
-                    ctx->ecx = resp;
-                    uint32_t args[2] = {req, 0u};
-                    rt_call(ctx, fn, 2, args);
-                    *ctx = saved;
-                }
-            }
-        }
-    }
-}
-
-static void init_steam_ifaces(void)
-{
-    if (steam_iface_generic) return;
+    if (galaxy_iface_user) return;
     static const HleDef base_defs[] = {
-        {"steam_api.dll", "__steam_ret0_0", steam_ret0, 0},
+        {"galaxy.dll", "__galaxy_ret0_0", galaxy_ret0, 0},
     };
     rt_hle_register(base_defs, 1);
-    steam_iface_generic = make_steam_vtbl("__sg_", 64, NULL, 0);
-
-    static const HleDef utils_defs[] = {
-        {"steam_api.dll", "__su_6",  steam_utils_api_completed, 3}, /* IsAPICallCompleted */
-        {"steam_api.dll", "__su_9",  steam_get_appid,           0}, /* GetAppID() */
-        {"steam_api.dll", "__su_27", steam_ret0,                2}, /* ShowGamepadTextInput / SetOverlay */
-    };
-    steam_iface_utils = make_steam_vtbl("__su_", 64, utils_defs, sizeof(utils_defs) / sizeof(*utils_defs));
-
-    static const HleDef client_defs[] = {
-        {"steam_api.dll", "__sc_22", steam_ret0, 1}, /* SetWarningMessageHook(fn) */
-    };
-    steam_iface_client = make_steam_vtbl("__sc_", 64, client_defs, sizeof(client_defs) / sizeof(*client_defs));
-
-    static const HleDef mm_defs[] = {
-        {"steam_api.dll", "__smm_0",  steam_mm_req_list,      4}, /* RequestInternetServerList */
-        {"steam_api.dll", "__smm_1",  steam_mm_req_lan,       2}, /* RequestLANServerList */
-        {"steam_api.dll", "__smm_2",  steam_mm_req_list,      4}, /* RequestFriendsServerList */
-        {"steam_api.dll", "__smm_3",  steam_mm_req_list,      4}, /* RequestFavoritesServerList */
-        {"steam_api.dll", "__smm_4",  steam_mm_req_list,      4}, /* RequestHistoryServerList */
-        {"steam_api.dll", "__smm_5",  steam_mm_req_list,      4}, /* RequestSpectatorServerList */
-        {"steam_api.dll", "__smm_6",  steam_mm_cancel,        1}, /* ReleaseRequest */
-        {"steam_api.dll", "__smm_7",  steam_ret0,             2}, /* GetServerDetails */
-        {"steam_api.dll", "__smm_8",  steam_mm_cancel,        1}, /* CancelQuery */
-        {"steam_api.dll", "__smm_9",  steam_ret0,             1}, /* RefreshQuery */
-        {"steam_api.dll", "__smm_10", steam_mm_is_refreshing, 1}, /* IsRefreshing */
-        {"steam_api.dll", "__smm_11", steam_ret0,             1}, /* GetServerCount */
-        {"steam_api.dll", "__smm_12", steam_ret0,             2}, /* RefreshServer */
-        {"steam_api.dll", "__smm_13", steam_ret0,             3}, /* PingServer */
-        {"steam_api.dll", "__smm_14", steam_ret0,             3}, /* PlayerDetails */
-        {"steam_api.dll", "__smm_15", steam_ret0,             3}, /* ServerRules */
-        {"steam_api.dll", "__smm_16", steam_ret0,             1}, /* CancelServerQuery */
-    };
-    steam_iface_mm_servers = make_steam_vtbl("__smm_", 32, mm_defs, sizeof(mm_defs) / sizeof(*mm_defs));
-
-    static const HleDef user_defs[] = {
-        {"steam_api.dll", "__suser_1", steam_ret1, 0},             /* BLoggedOn */
-        {"steam_api.dll", "__suser_2", steam_user_get_steamid, 1}, /* GetSteamID(sret) */
-    };
-    steam_iface_user = make_steam_vtbl("__suser_", 32, user_defs, sizeof(user_defs) / sizeof(*user_defs));
-
-    static const HleDef friends_defs[] = {
-        {"steam_api.dll", "__sf_0",  steam_friends_get_name,     0}, /* GetPersonaName */
-        {"steam_api.dll", "__sf_1",  steam_ret64_0,              1}, /* SetPersonaName */
-        {"steam_api.dll", "__sf_2",  steam_ret0,                 0}, /* GetPersonaState */
-        {"steam_api.dll", "__sf_3",  steam_ret0,                 1}, /* GetFriendCount(iFriendFlags) */
-        {"steam_api.dll", "__sf_4",  steam_friends_get_by_index, 3}, /* GetFriendByIndex(sret, iFriend, iFlags) */
-        {"steam_api.dll", "__sf_5",  steam_ret0,                 2}, /* GetFriendRelationship(CSteamID) */
-        {"steam_api.dll", "__sf_6",  steam_ret0,                 2}, /* GetFriendPersonaState(CSteamID) */
-        {"steam_api.dll", "__sf_7",  steam_ret_empty_cstr,       2}, /* GetFriendPersonaName(CSteamID) */
-        {"steam_api.dll", "__sf_8",  steam_ret0,                 3}, /* GetFriendGamePlayed(CSteamID, out*) */
-        {"steam_api.dll", "__sf_9",  steam_ret_empty_cstr,       3}, /* GetFriendPersonaNameHistory(CSteamID, idx) */
-        {"steam_api.dll", "__sf_10", steam_ret0,                 2}, /* GetFriendSteamLevel(CSteamID) */
-        {"steam_api.dll", "__sf_11", steam_ret_empty_cstr,       2}, /* GetPlayerNickname(CSteamID) */
-        {"steam_api.dll", "__sf_24", steam_ret0,                 1}, /* ActivateGameOverlay */
-        {"steam_api.dll", "__sf_25", steam_ret0,                 3}, /* ActivateGameOverlayToUser */
-        {"steam_api.dll", "__sf_26", steam_ret0,                 2}, /* ActivateGameOverlayToWebPage */
-        {"steam_api.dll", "__sf_27", steam_ret0,                 2}, /* ActivateGameOverlayToStore */
-        {"steam_api.dll", "__sf_28", steam_ret0,                 1}, /* ActivateGameOverlay / SetPlayedWith */
-        {"steam_api.dll", "__sf_29", steam_ret0,                 2}, /* ActivateGameOverlayInviteDialog */
-        {"steam_api.dll", "__sf_30", steam_ret0,                 2}, /* GetSmallFriendAvatar */
-        {"steam_api.dll", "__sf_31", steam_ret0,                 2}, /* GetMediumFriendAvatar */
-        {"steam_api.dll", "__sf_32", steam_ret0,                 2}, /* GetLargeFriendAvatar */
-        {"steam_api.dll", "__sf_33", steam_ret0,                 2},
-        {"steam_api.dll", "__sf_34", steam_ret0,                 2},
-        {"steam_api.dll", "__sf_35", steam_ret0,                 2},
-        {"steam_api.dll", "__sf_42", steam_ret0,                 2}, /* SetRichPresence */
-        {"steam_api.dll", "__sf_43", steam_ret0,                 0}, /* ClearRichPresence */
-    };
-    steam_iface_friends = make_steam_vtbl("__sf_", 64, friends_defs, sizeof(friends_defs) / sizeof(*friends_defs));
-
-    static const HleDef net_defs[] = {
-        {"steam_api.dll", "__sn_0", steam_ret0,         6}, /* SendP2PPacket */
-        {"steam_api.dll", "__sn_1", steam_net_is_avail, 2}, /* IsP2PPacketAvailable */
-        {"steam_api.dll", "__sn_2", steam_ret0,         5}, /* ReadP2PPacket */
-        {"steam_api.dll", "__sn_3", steam_ret0,         2}, /* AcceptP2PSessionWithUser */
-        {"steam_api.dll", "__sn_4", steam_ret0,         2}, /* CloseP2PSessionWithUser */
-        {"steam_api.dll", "__sn_5", steam_ret0,         3}, /* CloseP2PChannelWithUser */
-        {"steam_api.dll", "__sn_6", steam_ret0,         3}, /* GetP2PSessionState */
-        {"steam_api.dll", "__sn_7", steam_ret0,         1}, /* AllowP2PPacketRelay */
-    };
-    steam_iface_networking = make_steam_vtbl("__sn_", 32, net_defs, sizeof(net_defs) / sizeof(*net_defs));
-
-    static const HleDef apps_defs[] = {
-        {"steam_api.dll", "__sa_0", steam_ret1, 0},         /* BIsSubscribed */
-        {"steam_api.dll", "__sa_1", steam_ret0, 0},         /* BIsLowViolence */
-        {"steam_api.dll", "__sa_2", steam_ret0, 0},         /* BIsCybercafe */
-        {"steam_api.dll", "__sa_3", steam_ret0, 0},         /* BIsVACBanned */
-        {"steam_api.dll", "__sa_4", steam_apps_english, 0}, /* GetCurrentGameLanguage */
-        {"steam_api.dll", "__sa_5", steam_apps_english, 0}, /* GetAvailableGameLanguages */
-        {"steam_api.dll", "__sa_6", steam_ret1, 1},         /* BIsSubscribedApp */
-        {"steam_api.dll", "__sa_7", steam_ret0, 1},         /* BIsDlcInstalled */
-        {"steam_api.dll", "__sa_8", steam_ret0, 1},         /* GetEarliestPurchaseUnixTime */
-        {"steam_api.dll", "__sa_10", steam_ret0, 0},        /* GetDLCCount */
-        {"steam_api.dll", "__sa_11", steam_ret0, 5},        /* BGetDLCDataByIndex */
-        {"steam_api.dll", "__sa_19", steam_ret0, 3},        /* GetAppInstallDir */
-    };
-    steam_iface_apps = make_steam_vtbl("__sa_", 64, apps_defs, sizeof(apps_defs) / sizeof(*apps_defs));
-
-    static const HleDef ctrl_defs[] = {
-        {"steam_api.dll", "__sctrl_0",  steam_ret0,             0}, /* Init */
-        {"steam_api.dll", "__sctrl_1",  steam_ret0,             0}, /* Shutdown */
-        {"steam_api.dll", "__sctrl_2",  steam_ret0,             0}, /* RunFrame */
-        {"steam_api.dll", "__sctrl_3",  steam_ret0,             1}, /* GetConnectedControllers */
-        {"steam_api.dll", "__sctrl_4",  steam_ret64_0,          1}, /* GetActionSetHandle */
-        {"steam_api.dll", "__sctrl_5",  steam_ret0,             4}, /* ActivateActionSet */
-        {"steam_api.dll", "__sctrl_6",  steam_ret64_0,          2}, /* GetCurrentActionSet */
-        {"steam_api.dll", "__sctrl_7",  steam_ret0,             4}, /* ActivateActionSetLayer */
-        {"steam_api.dll", "__sctrl_8",  steam_ret0,             4}, /* DeactivateActionSetLayer */
-        {"steam_api.dll", "__sctrl_9",  steam_ret0,             2}, /* DeactivateAllActionSetLayers */
-        {"steam_api.dll", "__sctrl_10", steam_ret0,             3}, /* GetActiveActionSetLayers */
-        {"steam_api.dll", "__sctrl_11", steam_ret64_0,          1}, /* GetDigitalActionHandle */
-        {"steam_api.dll", "__sctrl_12", steam_ret0,             4}, /* GetDigitalActionData */
-        {"steam_api.dll", "__sctrl_13", steam_ret0,             7}, /* GetDigitalActionOrigins */
-        {"steam_api.dll", "__sctrl_14", steam_ret64_0,          1}, /* GetAnalogActionHandle */
-        {"steam_api.dll", "__sctrl_15", steam_ctrl_analog_data, 5}, /* GetAnalogActionData */
-        {"steam_api.dll", "__sctrl_16", steam_ret0,             7}, /* GetAnalogActionOrigins */
-        {"steam_api.dll", "__sctrl_17", steam_ret0,             1},
-        {"steam_api.dll", "__sctrl_18", steam_ret0,             1},
-        {"steam_api.dll", "__sctrl_19", steam_ret0,             4},
-        {"steam_api.dll", "__sctrl_25", steam_ret0,             2},
-        {"steam_api.dll", "__sctrl_26", steam_ret0,             2},
-        {"steam_api.dll", "__sctrl_27", steam_ret0,             1},
-        {"steam_api.dll", "__sctrl_28", steam_ret0,             2},
-    };
-    steam_iface_controller = make_steam_vtbl("__sctrl_", 64, ctrl_defs, sizeof(ctrl_defs) / sizeof(*ctrl_defs));
-
-    static const HleDef userstats_defs[] = {
-        {"steam_api.dll", "__sus_0",  steam_ret1,            0}, /* RequestCurrentStats */
-        {"steam_api.dll", "__sus_1",  steam_us_get_stat,     2}, /* GetStat(int32*) */
-        {"steam_api.dll", "__sus_2",  steam_us_get_stat,     2}, /* GetStat(float*) */
-        {"steam_api.dll", "__sus_3",  steam_ret0,            2}, /* SetStat(int32) */
-        {"steam_api.dll", "__sus_4",  steam_ret0,            2}, /* SetStat(float) */
-        {"steam_api.dll", "__sus_5",  steam_ret0,            4}, /* UpdateAvgRateStat */
-        {"steam_api.dll", "__sus_6",  steam_us_get_ach,      2}, /* GetAchievement */
-        {"steam_api.dll", "__sus_7",  steam_ret1,            1}, /* SetAchievement */
-        {"steam_api.dll", "__sus_8",  steam_ret1,            1}, /* ClearAchievement */
-        {"steam_api.dll", "__sus_9",  steam_us_get_ach_time, 3}, /* GetAchievementAndUnlockTime */
-        {"steam_api.dll", "__sus_10", steam_ret1,            0}, /* StoreStats */
-        {"steam_api.dll", "__sus_11", steam_ret0,            1}, /* GetAchievementIcon */
-        {"steam_api.dll", "__sus_12", steam_ret_empty_cstr,  2}, /* GetAchievementDisplayAttribute */
-        {"steam_api.dll", "__sus_13", steam_ret0,            3}, /* IndicateAchievementProgress */
-        {"steam_api.dll", "__sus_14", steam_ret0,            0}, /* GetNumAchievements */
-        {"steam_api.dll", "__sus_15", steam_ret_empty_cstr,  1}, /* GetAchievementName */
-        {"steam_api.dll", "__sus_16", steam_ret64_0,         2}, /* RequestUserStats */
-        {"steam_api.dll", "__sus_21", steam_ret0,            1}, /* ResetAllStats */
-    };
-    steam_iface_userstats = make_steam_vtbl("__sus_", 64, userstats_defs, sizeof(userstats_defs) / sizeof(*userstats_defs));
-
-    static const HleDef rs_defs[] = {
-        {"steam_api.dll", "__srs_0",  steam_rs_file_write,  3}, /* FileWrite */
-        {"steam_api.dll", "__srs_1",  steam_ret0,           3}, /* FileRead */
-        {"steam_api.dll", "__srs_2",  steam_ret64_0,        3}, /* FileWriteAsync */
-        {"steam_api.dll", "__srs_3",  steam_ret64_0,        3}, /* FileReadAsync */
-        {"steam_api.dll", "__srs_4",  steam_ret0,           4}, /* FileReadAsyncComplete */
-        {"steam_api.dll", "__srs_5",  steam_ret0,           1}, /* FileForget */
-        {"steam_api.dll", "__srs_6",  steam_ret0,           1}, /* FileDelete */
-        {"steam_api.dll", "__srs_7",  steam_ret64_0,        1}, /* FileShare */
-        {"steam_api.dll", "__srs_8",  steam_ret0,           2}, /* SetSyncPlatforms */
-        {"steam_api.dll", "__srs_9",  steam_ret64_0,        1}, /* FileWriteStreamOpen */
-        {"steam_api.dll", "__srs_10", steam_ret0,           4}, /* FileWriteStreamWriteChunk */
-        {"steam_api.dll", "__srs_11", steam_ret0,           2}, /* FileWriteStreamClose */
-        {"steam_api.dll", "__srs_12", steam_ret0,           2}, /* FileWriteStreamCancel */
-        {"steam_api.dll", "__srs_13", steam_ret0,           1}, /* FileExists */
-        {"steam_api.dll", "__srs_14", steam_ret0,           1}, /* FilePersisted */
-        {"steam_api.dll", "__srs_15", steam_ret0,           1}, /* GetFileSize */
-        {"steam_api.dll", "__srs_16", steam_ret64_0,        1}, /* GetFileTimestamp */
-        {"steam_api.dll", "__srs_17", steam_ret0,           1}, /* GetSyncPlatforms */
-        {"steam_api.dll", "__srs_18", steam_ret0,           0}, /* GetFileCount */
-        {"steam_api.dll", "__srs_19", steam_ret_empty_cstr, 2}, /* GetFileNameAndSize */
-        {"steam_api.dll", "__srs_20", steam_rs_get_quota,   2}, /* GetQuota */
-        {"steam_api.dll", "__srs_21", steam_ret0,           0}, /* IsCloudEnabledForAccount */
-        {"steam_api.dll", "__srs_22", steam_ret0,           0}, /* IsCloudEnabledForApp */
-        {"steam_api.dll", "__srs_23", steam_ret0,           1}, /* SetCloudEnabledForApp */
-    };
-    steam_iface_remotestorage = make_steam_vtbl("__srs_", 64, rs_defs, sizeof(rs_defs) / sizeof(*rs_defs));
 
     static const HleDef guser_defs[] = {
-        {"galaxy.dll", "__guser_2",  steam_user_get_steamid, 1}, /* GetGalaxyID */
-        {"galaxy.dll", "__guser_6",  steam_ret0,             2},
-        {"galaxy.dll", "__guser_21", steam_ret0,             0}, /* IsLoggedOn */
+        {"galaxy.dll", "__guser_2",  galaxy_get_id, 1}, /* GetGalaxyID */
+        {"galaxy.dll", "__guser_6",  galaxy_ret0,             2},
+        {"galaxy.dll", "__guser_21", galaxy_ret0,             0}, /* IsLoggedOn */
     };
-    galaxy_iface_user = make_steam_vtbl("__guser_", 32, guser_defs, sizeof(guser_defs) / sizeof(*guser_defs));
+    galaxy_iface_user = make_galaxy_vtbl("__guser_", 32, guser_defs, sizeof(guser_defs) / sizeof(*guser_defs));
 
     static const HleDef glr_defs[] = {
-        {"galaxy.dll", "__glr_1", steam_ret0, 2}, /* Register */
-        {"galaxy.dll", "__glr_2", steam_ret0, 2}, /* Unregister */
+        {"galaxy.dll", "__glr_1", galaxy_ret0, 2}, /* Register */
+        {"galaxy.dll", "__glr_2", galaxy_ret0, 2}, /* Unregister */
     };
-    galaxy_iface_listener = make_steam_vtbl("__glr_", 16, glr_defs, sizeof(glr_defs) / sizeof(*glr_defs));
+    galaxy_iface_listener = make_galaxy_vtbl("__glr_", 16, glr_defs, sizeof(glr_defs) / sizeof(*glr_defs));
 
     static const HleDef gfr_defs[] = {
-        {"galaxy.dll", "__gfr_16", steam_ret0, 1},
-        {"galaxy.dll", "__gfr_18", steam_ret0, 0},
+        {"galaxy.dll", "__gfr_16", galaxy_ret0, 1},
+        {"galaxy.dll", "__gfr_18", galaxy_ret0, 0},
     };
-    galaxy_iface_friends = make_steam_vtbl("__gfr_", 32, gfr_defs, sizeof(gfr_defs) / sizeof(*gfr_defs));
+    galaxy_iface_friends = make_galaxy_vtbl("__gfr_", 32, gfr_defs, sizeof(gfr_defs) / sizeof(*gfr_defs));
 
     static const HleDef gst_defs[] = {
-        {"galaxy.dll", "__gst_1",  steam_ret0, 3},
-        {"galaxy.dll", "__gst_8",  steam_ret0, 1},
-        {"galaxy.dll", "__gst_10", steam_ret0, 1},
-        {"galaxy.dll", "__gst_11", steam_ret0, 1},
+        {"galaxy.dll", "__gst_1",  galaxy_ret0, 3},
+        {"galaxy.dll", "__gst_8",  galaxy_ret0, 1},
+        {"galaxy.dll", "__gst_10", galaxy_ret0, 1},
+        {"galaxy.dll", "__gst_11", galaxy_ret0, 1},
     };
-    galaxy_iface_stats = make_steam_vtbl("__gst_", 32, gst_defs, sizeof(gst_defs) / sizeof(*gst_defs));
+    galaxy_iface_stats = make_galaxy_vtbl("__gst_", 32, gst_defs, sizeof(gst_defs) / sizeof(*gst_defs));
 
     static const HleDef gmm_defs[] = {
-        {"galaxy.dll", "__gmm_1",  steam_ret0, 6}, /* CreateLobby */
-        {"galaxy.dll", "__gmm_2",  steam_ret0, 2}, /* RequestLobbyList */
-        {"galaxy.dll", "__gmm_4",  steam_ret0, 3}, /* AddRequestLobbyListStringFilter */
-        {"galaxy.dll", "__gmm_7",  steam_ret0, 2},
-        {"galaxy.dll", "__gmm_8",  steam_ret0, 3}, /* JoinLobby(GalaxyID, listener) */
-        {"galaxy.dll", "__gmm_9",  steam_ret0, 3}, /* LeaveLobby */
-        {"galaxy.dll", "__gmm_21", steam_ret0, 5}, /* SetLobbyData(GalaxyID, key, val, listener) */
+        {"galaxy.dll", "__gmm_1",  galaxy_ret0, 6}, /* CreateLobby */
+        {"galaxy.dll", "__gmm_2",  galaxy_ret0, 2}, /* RequestLobbyList */
+        {"galaxy.dll", "__gmm_4",  galaxy_ret0, 3}, /* AddRequestLobbyListStringFilter */
+        {"galaxy.dll", "__gmm_7",  galaxy_ret0, 2},
+        {"galaxy.dll", "__gmm_8",  galaxy_ret0, 3}, /* JoinLobby(GalaxyID, listener) */
+        {"galaxy.dll", "__gmm_9",  galaxy_ret0, 3}, /* LeaveLobby */
+        {"galaxy.dll", "__gmm_21", galaxy_ret0, 5}, /* SetLobbyData(GalaxyID, key, val, listener) */
     };
-    galaxy_iface_matchmaking = make_steam_vtbl("__gmm_", 32, gmm_defs, sizeof(gmm_defs) / sizeof(*gmm_defs));
+    galaxy_iface_matchmaking = make_galaxy_vtbl("__gmm_", 32, gmm_defs, sizeof(gmm_defs) / sizeof(*gmm_defs));
 
     static const HleDef gnet_defs[] = {
-        {"galaxy.dll", "__gnet_1", steam_ret0, 6}, /* SendP2PPacket */
-        {"galaxy.dll", "__gnet_3", steam_ret0, 2}, /* IsP2PPacketAvailable */
-        {"galaxy.dll", "__gnet_4", steam_ret0, 5}, /* ReadP2PPacket */
+        {"galaxy.dll", "__gnet_1", galaxy_ret0, 6}, /* SendP2PPacket */
+        {"galaxy.dll", "__gnet_3", galaxy_ret0, 2}, /* IsP2PPacketAvailable */
+        {"galaxy.dll", "__gnet_4", galaxy_ret0, 5}, /* ReadP2PPacket */
     };
-    galaxy_iface_networking = make_steam_vtbl("__gnet_", 16, gnet_defs, sizeof(gnet_defs) / sizeof(*gnet_defs));
+    galaxy_iface_networking = make_galaxy_vtbl("__gnet_", 16, gnet_defs, sizeof(gnet_defs) / sizeof(*gnet_defs));
 }
+static void galaxy_user(X86Ctx *ctx)         { (void)ctx; init_galaxy_ifaces(); RET(galaxy_iface_user); }
+static void galaxy_friends(X86Ctx *ctx)      { (void)ctx; init_galaxy_ifaces(); RET(galaxy_iface_friends); }
+static void galaxy_stats(X86Ctx *ctx)        { (void)ctx; init_galaxy_ifaces(); RET(galaxy_iface_stats); }
+static void galaxy_matchmaking(X86Ctx *ctx)  { (void)ctx; init_galaxy_ifaces(); RET(galaxy_iface_matchmaking); }
+static void galaxy_networking(X86Ctx *ctx)   { (void)ctx; init_galaxy_ifaces(); RET(galaxy_iface_networking); }
+static void galaxy_listener(X86Ctx *ctx)     { (void)ctx; init_galaxy_ifaces(); RET(galaxy_iface_listener); }
 
-static void galaxy_user(X86Ctx *ctx)         { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_user); }
-static void galaxy_friends(X86Ctx *ctx)      { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_friends); }
-static void galaxy_stats(X86Ctx *ctx)        { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_stats); }
-static void galaxy_matchmaking(X86Ctx *ctx)  { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_matchmaking); }
-static void galaxy_networking(X86Ctx *ctx)   { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_networking); }
-static void galaxy_listener(X86Ctx *ctx)     { (void)ctx; init_steam_ifaces(); RET(galaxy_iface_listener); }
-
-static uint32_t pick_steam_iface(const char *ver)
-{
-    init_steam_ifaces();
-    if (!ver) return steam_iface_generic;
-    rt_log("steam_api: resolve interface \"%s\"", ver);
-    if (strstr(ver, "SteamUtils")) return steam_iface_utils;
-    if (strstr(ver, "SteamClient")) return steam_iface_client;
-    if (strstr(ver, "SteamMatchMakingServers")) return steam_iface_mm_servers;
-    if (strstr(ver, "STEAMUSERSTATS_INTERFACE_VERSION") || strstr(ver, "SteamUserStats")) return steam_iface_userstats;
-    if (strstr(ver, "STEAMREMOTESTORAGE_INTERFACE_VERSION") || strstr(ver, "SteamRemoteStorage")) return steam_iface_remotestorage;
-    if (strstr(ver, "SteamUser0")) return steam_iface_user;
-    if (strstr(ver, "SteamFriends")) return steam_iface_friends;
-    if (strstr(ver, "SteamNetworking")) return steam_iface_networking;
-    if (strstr(ver, "SteamController")) return steam_iface_controller;
-    if (strstr(ver, "STEAMAPPS_INTERFACE_VERSION") || strstr(ver, "SteamApps")) return steam_iface_apps;
-    return steam_iface_generic;
-}
-
-static void steam_init(X86Ctx *ctx)
-{
-    (void)ctx;
-    rt_log("steam_api: SteamInternal_SteamAPI_Init -> 0 (OK)");
-    RET(0);
-}
-static void steam_create_iface(X86Ctx *ctx) { RET(pick_steam_iface(rt_str(A(0)))); }
-static void steam_find_user_iface(X86Ctx *ctx) { RET(pick_steam_iface(rt_str(A(1)))); }
-static void steam_ctx_init(X86Ctx *ctx)
-{
-    uint32_t c = A(0);
-    if (!c) { RET(0); return; }
-    uint32_t init_fn = ld32(c + 0);
-    if (ld32(c + 4) == 0 && init_fn) {
-        st32(c + 4, 1);
-        uint32_t out_ptr = c + 8;
-        X86Ctx saved = *ctx;
-        rt_call(ctx, init_fn, 1, &out_ptr);
-        *ctx = saved;
-    }
-    RET(c + 8);
-}
 static void sr_ctor(X86Ctx *ctx) { RET(ctx->ecx); }
 static void sr_noop(X86Ctx *ctx) { (void)ctx; }
 static void sr_send(X86Ctx *ctx) { (void)ctx; RET(1); }
@@ -2458,24 +2085,6 @@ static const HleDef ogd_win32_defs[] = {
     {"galaxy.dll", "?Matchmaking@api@galaxy@@YAPAVIMatchmaking@12@XZ", galaxy_matchmaking, 0},
     {"galaxy.dll", "?Networking@api@galaxy@@YAPAVINetworking@12@XZ", galaxy_networking, 0},
     {"galaxy.dll", "?ListenerRegistrar@api@galaxy@@YAPAVIListenerRegistrar@12@XZ", galaxy_listener, 0},
-
-    /* steam_api (all __cdecl, nargs=0) */
-    {"steam_api.dll", "SteamAPI_GetHSteamUser", u_user_ret1, 0},
-    {"steam_api.dll", "SteamAPI_Init", u_user_ret1, 0},
-    {"steam_api.dll", "SteamAPI_RegisterCallback", sr_noop, 0},
-    {"steam_api.dll", "SteamAPI_RunCallbacks", steam_run_callbacks, 0},
-    {"steam_api.dll", "SteamAPI_Shutdown", sr_noop, 0},
-    {"steam_api.dll", "SteamAPI_UnregisterCallback", sr_noop, 0},
-    {"steam_api.dll", "SteamGameServer_GetHSteamUser", u_user_ret0, 0},
-    {"steam_api.dll", "SteamGameServer_RunCallbacks", sr_noop, 0},
-    {"steam_api.dll", "SteamGameServer_Shutdown", sr_noop, 0},
-    {"steam_api.dll", "SteamInternal_ContextInit", steam_ctx_init, 0},
-    {"steam_api.dll", "SteamInternal_CreateInterface", steam_create_iface, 0},
-    {"steam_api.dll", "SteamInternal_FindOrCreateGameServerInterface", steam_find_user_iface, 0},
-    {"steam_api.dll", "SteamInternal_FindOrCreateUserInterface", steam_find_user_iface, 0},
-    {"steam_api.dll", "SteamInternal_GameServer_Init", u_user_ret1, 0},
-    {"steam_api.dll", "SteamInternal_GameServer_Init_V2", u_user_ret0, 0},
-    {"steam_api.dll", "SteamInternal_SteamAPI_Init", steam_init, 0},
 
     /* freeimage, libvorbisfile, zlibwapi, fallback D3D11 */
     {"freeimage.dll", "_FreeImage_CloseMemory@4", fi_CloseMemory, 1},

@@ -12,15 +12,10 @@ REPO = Path(__file__).resolve().parents[1]
 SHADERS = {
     "oa_hdr_shaders.h": (
         ("fullscreen.vert", "oa_hdr_vertex"),
-        ("highlights.frag", "oa_hdr_merge_fragment"),
-        ("hdr_present.frag", "oa_hdr_output_fragment"),
     ),
     "oa_pause_spv.h": (
         ("pause.vert", "oa_pause_vertex"),
         ("pause.frag", "oa_pause_fragment"),
-    ),
-    "waterfall_composite.h": (
-        ("waterfall_composite.frag", "waterfall_fragment"),
     ),
     "oa_upscale_shaders.h": (
         ("upscale_sgsr.frag", "oa_upscale_sgsr_fragment"),

@@ -6,7 +6,6 @@ enum {
     OA_UPSCALE_SGSR = 1,
     OA_UPSCALE_FSR1 = 2,
     OA_UPSCALE_SGSR2 = 3,
-    OA_UPSCALE_NPU = 4,
 };
 
 __attribute__((visibility("hidden"))) void veil_display_resolutions(const int *sizes, int count, int width, int height);

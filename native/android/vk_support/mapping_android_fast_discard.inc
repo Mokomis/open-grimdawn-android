@@ -5,29 +5,7 @@
 extern int oa_fast_mapping;
 extern int oa_fast_map_registry;
 int oa_vk_guest_constant_map(void*,const void*,size_t,uint32_t*);
-int oa_vk_guest_discard_upload(void*,void*,uint32_t,uint32_t*,uint32_t*);
-int oa_vk_finish_discard_upload(void*,void*);
 void oa_vk_restore_constant_shadow(void*);
-extern int oa_direct_constant_upload;
-
-/* koa.exe build cs:15032, draw-list function 00C961E0. Each listed
-   Map is followed synchronously by a single copy or zero fill and Unmap. */
-static uint32_t draw_discard_size(X86Ctx *ctx)
-{
-    uint32_t field;
-    switch (lds32(ctx->esp)) {
-    case 0x00C9650B: field = 0x18; break;  /* copy returns at 00C96533 */
-    case 0x00C96677: field = 0x20; break;  /* copy returns at 00C9669F */
-    case 0x00C96736: field = 0x24; break;  /* copy or zero fill */
-    case 0x00C965DD: return 0x90;         /* zero fill returns at 00C965FF */
-    case 0x00C96F4F: {
-        uint32_t count = ld32(ctx->edi + 0x34);
-        return count <= UINT32_MAX / 48 ? count * 48 : 0;
-    }
-    default: return 0;
-    }
-    return (uint32_t)ld16(ld32(ctx->edi + field)) * 16;
-}
 
 static int gd_dynamic_map_range(X86Ctx *ctx, UINT type, size_t total,
                                 uint32_t *out_off, uint32_t *out_len)
@@ -112,19 +90,6 @@ static void context_map(X86Ctx*ctx){
  const int rt_imm = (context == g_imm_ctx_host && oa_rt_active());
  const UINT sub = A(1), type = A(2), flags = A(3);
  const uint32_t out = A(4);
- if (r->kind == BUFFER && fast_mapping && !rt_imm && out && !sub && !flags &&
-     type == D3D11_MAP_WRITE_DISCARD &&
-     __atomic_load_n(&oa_direct_constant_upload, __ATOMIC_RELAXED)) {
-  const uint32_t written = draw_discard_size(ctx);
-  uint32_t guest, bytes;
-  if (written && oa_vk_guest_discard_upload(context, r->host, written, &guest, &bytes)) {
-   st32(out, guest);
-   st32(out+4, bytes);
-   st32(out+8, bytes);
-   RET(S_OK);
-   return;
-  }
- }
  if (rt_imm && fast_mapping && out && !sub && r->kind == BUFFER) {
   if (type < D3D11_MAP_READ || type > D3D11_MAP_WRITE_NO_OVERWRITE)
    rt_fatal("unqualified D3D Map mode %u", type);
@@ -231,7 +196,6 @@ static void context_unmap(X86Ctx*ctx){
  if (!A(0)) return;
  void*context=self(ctx)->host;void*resource=host_object(A(0));UINT sub=A(1);
  const int rt_imm = (context == g_imm_ctx_host && oa_rt_active());
- if (!sub && !rt_imm && oa_vk_finish_discard_upload(context,resource)) return;
  AcquireSRWLockExclusive(&map_lock);ResourceMap*m=NULL;
  unsigned scan=__atomic_load_n(&oa_fast_map_registry,__ATOMIC_RELAXED)?resource_map_limit:256;
  for(unsigned i=0;i<scan;i++)if(resource_maps[i].used&&resource_maps[i].context==context&&resource_maps[i].resource==resource&&resource_maps[i].sub==sub){m=&resource_maps[i];break;}

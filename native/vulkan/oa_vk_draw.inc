@@ -736,31 +736,106 @@ static int query_begin(oa_context *c) {
 }
 static void query_end(void) { pvkCmdEndQuery(g_cur->cmd, g_cur->qpool, g_cur->qused - 1); }
 
-#include "oa_hdr_waterfall.inc"
+#include "oa_hdr_shaders.h"
+
+static VkShaderModule hdr_module(const uint32_t *words, size_t size)
+{
+    VkShaderModule shader = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo info = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    info.codeSize = size;
+    info.pCode = words;
+    if (pvkCreateShaderModule(g_dev, &info, NULL, &shader) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    return shader;
+}
+
+static VkPipeline fullscreen_pipeline_n(uint32_t count, const VkFormat *formats,
+                                        VkShaderModule vertex_module,
+                                        VkShaderModule fragment, VkPipelineLayout layout)
+{
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (!count || count > 2) return VK_NULL_HANDLE;
+    VkPipelineRenderingCreateInfo rendering = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rendering.colorAttachmentCount = count;
+    rendering.pColorAttachmentFormats = formats;
+    const VkPipelineShaderStageCreateInfo stages[] = {
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+         .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vertex_module, .pName = "main"},
+        {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+         .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main"},
+    };
+    const VkPipelineVertexInputStateCreateInfo vertex = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    const VkPipelineInputAssemblyStateCreateInfo assembly = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    };
+    const VkPipelineViewportStateCreateInfo viewport = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1,
+    };
+    const VkPipelineRasterizationStateCreateInfo raster = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1.0f,
+    };
+    const VkPipelineMultisampleStateCreateInfo sample = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+    };
+    const VkPipelineColorBlendAttachmentState attachments[2] = {
+        {.colorWriteMask = 0xf},
+        {.colorWriteMask = 0xf},
+    };
+    const VkPipelineColorBlendStateCreateInfo blend = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = count, .pAttachments = attachments,
+    };
+    const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    const VkPipelineDynamicStateCreateInfo dynamic = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = states,
+    };
+    VkGraphicsPipelineCreateInfo info = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    info.pNext = &rendering;
+    info.stageCount = 2;
+    info.pStages = stages;
+    info.pVertexInputState = &vertex;
+    info.pInputAssemblyState = &assembly;
+    info.pViewportState = &viewport;
+    info.pRasterizationState = &raster;
+    info.pMultisampleState = &sample;
+    info.pColorBlendState = &blend;
+    info.pDynamicState = &dynamic;
+    info.layout = layout;
+    VkResult result = pvkCreateGraphicsPipelines(g_dev, g_pcache, 1, &info, NULL, &pipeline);
+    if (result != VK_SUCCESS) logf_("Fullscreen pipeline failed format=%d count=%u result=%d", formats[0], count, result);
+    return result == VK_SUCCESS ? pipeline : VK_NULL_HANDLE;
+}
+
+static VkPipeline fullscreen_pipeline(VkFormat format, VkShaderModule vertex_module,
+                                      VkShaderModule fragment, VkPipelineLayout layout)
+{
+    return fullscreen_pipeline_n(1, &format, vertex_module, fragment, layout);
+}
+
+static VkImageView hdr_texture_view(oa_tex *texture)
+{
+    if (!texture->hdr_view)
+        texture->hdr_view = make_view(texture, VK_IMAGE_VIEW_TYPE_2D, texture->vkfmt,
+                                      texture->is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+                                      0, 1, 0, 1, 0);
+    return texture->hdr_view;
+}
 
 static int sgsr2_is_enabled_for_frame(void)
 {
-    return !hdr_active && render_region_level != OA_RESOLUTION_FULL &&
+    return render_region_level != OA_RESOLUTION_FULL &&
            !sgsr2_force_v1 && veil_upscaler_mode(NULL) == OA_UPSCALE_SGSR2;
 }
 
 static int oa_upscale_region_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *dst);
 static int oa_rcas_pre_ui_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *dst, float sharpness);
 
-static int skip_intro_cart_particle(const oa_context *c)
-{
-    // Confine the two opening cart particle materials to this workaround.
-    if (!c->ps || !c->ps->cart_particle ||
-        !__atomic_load_n(&intro_cart_camera, __ATOMIC_RELAXED))
-        return 0;
-    __atomic_fetch_add(&intro_cart_particle_draws[c->ps->cart_particle - 1], 1, __ATOMIC_RELAXED);
-    return 1;
-}
-
 static void draw_i(oa_context *c, UINT n, UINT first) {
     int q;
-    if (skip_intro_cart_particle(c) || pred_skips(c) || !prepare_draw(c, n, first, 0, 0)) return;
-    if (!hdr_active && c == g_ctx && n == 3 && !first &&
+    if (pred_skips(c) || !prepare_draw(c, n, first, 0, 0)) return;
+    if (c == g_ctx && n == 3 && !first &&
         c->rtv[0] && c->rtv[0]->tex->is_backbuffer &&
         c->ps && c->ps->info.texture_mask == 1 &&
         c->ps_srv[0] && c->ps_srv[0]->tex &&
@@ -773,7 +848,6 @@ static void draw_i(oa_context *c, UINT n, UINT first) {
     pass_record_draw(c, 0, n, first, 0);
     pvkCmdDraw(g_cur->cmd, n, 1, first, 0);
     if (q) query_end();
-    if (c->ps && c->ps->hash) hdr_capture_merge(c);
 }
 
 static oa_tex *gd_post_tex;
@@ -796,12 +870,12 @@ static oa_view *gd_get_post_rtv(const oa_tex *bb)
 
 static void draw_indexed_i(oa_context *c, UINT n, UINT first, INT base) {
     if (!c->ib || c->ib->ring || !c->ib->gens[c->ib->cur].buffer.buf) { g_n_skip_ib++; return; }
-    if (skip_intro_cart_particle(c) || pred_skips(c)) return;
+    if (pred_skips(c)) return;
     static uint64_t gd_upscaled_frame;
     int gd_upscale_redirect = 0;
     float cas_sharp = 0.0f;
     oa_view *gd_orig_rtv = NULL, *gd_orig_dsv = NULL;
-    if (!hdr_active && c == g_ctx && n == 4 && !first && !base &&
+    if (c == g_ctx && n == 4 && !first && !base &&
         gd_upscaled_frame != g_frame &&
         c->rtv[0] && c->rtv[0]->tex->is_backbuffer &&
         c->ps_srv[0] && c->ps_srv[0]->tex &&
@@ -848,7 +922,6 @@ static void draw_indexed_i(oa_context *c, UINT n, UINT first, INT base) {
         pass_record_draw(c, 1, n, first, base);
         pvkCmdDrawIndexed(g_cur->cmd, n, 1, first, base, 0);
         if (q) query_end();
-        if (c->ps && c->ps->hash) hdr_capture_merge(c);
     }
     if (gd_upscale_redirect) {
         end_rendering(c);

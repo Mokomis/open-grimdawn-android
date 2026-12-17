@@ -419,11 +419,11 @@ static int upscale_run_filter(VkCommandBuffer cmd, VkDescriptorSet p1_set, VkDes
         .srcInvSize = {1.0f / (float)src_tex_w, 1.0f / (float)src_tex_h},
         .srcOrigin = {(float)src_x / (float)src_tex_w, (float)src_y / (float)src_tex_h},
         .srcSpan = {(float)src_w / (float)src_tex_w, (float)src_h / (float)src_tex_h},
-        .sharpness = (mode == OA_UPSCALE_SGSR || mode == OA_UPSCALE_SGSR2 || mode == OA_UPSCALE_NPU) ? 0.5f : 0.0f,
+        .sharpness = (mode == OA_UPSCALE_SGSR || mode == OA_UPSCALE_SGSR2) ? 0.5f : 0.0f,
         .pad = 0.0f,
     };
 
-    if (mode == OA_UPSCALE_SGSR || mode == OA_UPSCALE_SGSR2 || mode == OA_UPSCALE_NPU) {
+    if (mode == OA_UPSCALE_SGSR || mode == OA_UPSCALE_SGSR2) {
         VkPipeline sgsr = upscale_sgsr_pipeline(dst_fmt);
         if (!sgsr) return 0;
         upscale_write_descriptor(p1_set, src_view, src_layout);
@@ -742,8 +742,6 @@ static int oa_upscale_sgsr2(oa_context *c, oa_tex *src, oa_tex *dst,
     return 1;
 }
 
-#include "oa_npu.inc"
-
 static int oa_upscale_region_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *dst)
 {
     if (c != g_ctx || !src || !dst || !dst->is_backbuffer ||
@@ -760,11 +758,7 @@ static int oa_upscale_region_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *d
 
     int mode = veil_upscaler_mode(NULL);
     int log_mode = mode;
-    if (mode == OA_UPSCALE_NPU && oa_upscale_npu(c, src, dst, src_w, src_h)) {
-        log_mode = 11;
-        goto log_active;
-    }
-    if ((mode == OA_UPSCALE_SGSR2 || mode == OA_UPSCALE_NPU) && sgsr2_is_enabled_for_frame() &&
+    if (mode == OA_UPSCALE_SGSR2 && sgsr2_is_enabled_for_frame() &&
         oa_upscale_sgsr2(c, src, dst, src_w, src_h)) {
         log_mode = 10;
         goto log_active;
@@ -772,7 +766,7 @@ static int oa_upscale_region_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *d
     VkImageView src_view = VK_NULL_HANDLE;
     VkImageView dst_view = VK_NULL_HANDLE;
     if (mode == OA_UPSCALE_SGSR || mode == OA_UPSCALE_FSR1 ||
-        mode == OA_UPSCALE_SGSR2 || mode == OA_UPSCALE_NPU) {
+        mode == OA_UPSCALE_SGSR2) {
         if (!upscale_initialize()) return 0;
         src_view = hdr_texture_view(src);
         dst_view = hdr_texture_view(dst);
@@ -783,7 +777,7 @@ static int oa_upscale_region_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *d
     VkCommandBuffer cmd = g_cur->cmd;
 
     if (mode == OA_UPSCALE_SGSR || mode == OA_UPSCALE_FSR1 ||
-        mode == OA_UPSCALE_SGSR2 || mode == OA_UPSCALE_NPU) {
+        mode == OA_UPSCALE_SGSR2) {
         transition_tex(cmd, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         transition_tex(cmd, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         OaUpscaleFrame *uf = &upscale_frames[g_cur - g_f];
@@ -831,9 +825,8 @@ log_active:
             logged_dw = dst->w;
             logged_dh = dst->h;
             logf_("UPSCALE_PRE_UI active mode=%s src=%ux%u dst=%ux%u src_fmt=%d dst_fmt=%d",
-                  log_mode == 11 ? "NPU_HTP" :
                   log_mode == 10 ? "SGSR2" :
-                  (log_mode == OA_UPSCALE_SGSR || log_mode == OA_UPSCALE_SGSR2 || log_mode == OA_UPSCALE_NPU) ? "SGSR" :
+                  (log_mode == OA_UPSCALE_SGSR || log_mode == OA_UPSCALE_SGSR2) ? "SGSR" :
                   log_mode == OA_UPSCALE_FSR1 ? "FSR1" : "LINEAR",
                   src_w, src_h, dst->w, dst->h, (int)src->vkfmt, (int)dst->vkfmt);
         }
@@ -926,7 +919,7 @@ static int oa_upscale_present(oa_chain *s, oa_frame *f, uint32_t idx,
         logged_dw = viewport.width;
         logged_dh = viewport.height;
         logf_("UPSCALE active mode=%s src=%dx%d dst=%dx%d",
-              (mode == OA_UPSCALE_SGSR || mode == OA_UPSCALE_SGSR2 || mode == OA_UPSCALE_NPU) ? "SGSR" : "FSR1",
+              (mode == OA_UPSCALE_SGSR || mode == OA_UPSCALE_SGSR2) ? "SGSR" : "FSR1",
               src_w, src_h, viewport.width, viewport.height);
     }
     return 1;
