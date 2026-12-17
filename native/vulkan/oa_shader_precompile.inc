@@ -1058,12 +1058,12 @@ static void ogd_precompile_init(void)
 
     unsigned rc = __atomic_load_n(&g_pc_recipe_count, __ATOMIC_RELAXED);
     int need_full = !ogd_spv_cache_exists() || !pipeline_cache_exists();
-    if (!ogd_safe_vulkan()) {
+    if (!ogd_safe_vulkan() && ogd_precompile_on_startup()) {
         if (need_full) {
             rt_log("SHADER_PRECOMPILE startup_trigger full_arc=1 spv_exists=%d cache_exists=%d",
                    ogd_spv_cache_exists(), pipeline_cache_exists());
             ogd_shader_precompile_start_ex(0, 1);
-        } else if (rc > 0 && ogd_precompile_on_startup()) {
+        } else if (rc > 0) {
             rt_log("SHADER_PRECOMPILE startup_trigger recipes=%u cache_exists=1", rc);
             ogd_shader_precompile_start_ex(0, 0);
         }

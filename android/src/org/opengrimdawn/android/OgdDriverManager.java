@@ -461,7 +461,7 @@ public final class OgdDriverManager {
         return clean;
     }
 
-    private static String queryDisplayName(Context ctx, Uri uri) {
+    public static String queryDisplayName(Context ctx, Uri uri) {
         try (Cursor c = ctx.getContentResolver().query(uri,
                 new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (c != null && c.moveToFirst()) {

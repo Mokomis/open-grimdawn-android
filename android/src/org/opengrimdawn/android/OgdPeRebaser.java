@@ -13,8 +13,8 @@ import java.util.TimeZone;
  * In-memory 32-bit PE32 HIGHLOW relocation rebaser matching tools/prepare_modules.py
  * and translator/rebase_pe.py so Steam/GOG root binaries work directly on Android.
  */
-final class OgdPeRebaser {
-    static final String[] REQUIRED_MODULES = {
+public final class OgdPeRebaser {
+    public static final String[] REQUIRED_MODULES = {
             "Grim Dawn.exe",
             "Engine.dll",
             "Game.dll",
@@ -23,7 +23,7 @@ final class OgdPeRebaser {
             "DS8Sound.dll"
     };
 
-    static final int[] TARGET_BASES = {
+    public static final int[] TARGET_BASES = {
             0x00400000,
             0x10000000,
             0x11000000,
@@ -39,7 +39,7 @@ final class OgdPeRebaser {
 
     private OgdPeRebaser() {}
 
-    static String describePeHeader(byte[] data) {
+    public static String describePeHeader(byte[] data) {
         if (data == null || data.length < 0x100 || data[0] != 'M' || data[1] != 'Z') {
             return "invalid-mz";
         }
@@ -61,7 +61,7 @@ final class OgdPeRebaser {
         return String.format(Locale.ROOT, "%s size=0x%08x ep=0x%08x", date, sz, ep);
     }
 
-    static String verifyV13Module(String modName, byte[] data) {
+    public static String verifyV13Module(String modName, byte[] data) {
         if (modName == null || data == null || data.length < 0x100) return null;
         long peLong = u32(data, 0x3C);
         if (peLong < 0 || peLong + 24L + 64L > data.length) return null;
@@ -80,7 +80,7 @@ final class OgdPeRebaser {
         return null;
     }
 
-    static String describePeFile(File file) {
+    public static String describePeFile(File file) {
         if (file == null || !file.isFile()) return "missing";
         byte[] buf = new byte[(int) Math.min(2048L, file.length())];
         try (FileInputStream in = new FileInputStream(file)) {
@@ -157,7 +157,7 @@ final class OgdPeRebaser {
         return u16(data, (int) (s.rawOff + secOff));
     }
 
-    static byte[] rebasePe32(byte[] src, int targetBaseInt) throws IOException {
+    public static byte[] rebasePe32(byte[] src, int targetBaseInt) throws IOException {
         if (src == null || src.length < 0x100 || src[0] != 'M' || src[1] != 'Z') {
             throw new IOException("Invalid PE file header (missing MZ)");
         }

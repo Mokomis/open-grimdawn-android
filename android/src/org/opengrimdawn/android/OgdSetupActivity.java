@@ -7,7 +7,12 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
+import android.graphics.drawable.ClipDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
@@ -17,10 +22,15 @@ import android.os.StatFs;
 import android.provider.DocumentsContract;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import org.opengrimdawn.android.installer.OgdEditionInstaller;
+import org.opengrimdawn.android.installer.OgdEditionRegistry;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -29,6 +39,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -39,19 +50,39 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Steam & GOG compatible game/DLC installer and launcher activity.
+ * Edition-isolated Setup Wizard and install manager activity.
  * Auto-launches OgdActivity when base game files are already present unless force_setup=true.
  */
 public final class OgdSetupActivity extends Activity {
-    private static final int REQ_TREE = 101;
+    private static final int REQ_WIZARD_PRIMARY_TREE = 101;
     private static final int REQ_EXPORT_SAVES = 102;
     private static final int REQ_IMPORT_SAVES = 103;
-    private static final int REQ_IMPORT_DRIVER = 104;
+    private static final int REQ_IMPORT_DRIVER_NOW = 104;
+    private static final int REQ_WIZARD_EXTRA_DLC = 105;
+    private static final int REQ_WIZARD_SAVE_RESTORE = 106;
+    private static final int REQ_WIZARD_DRIVER_ZIP = 107;
+    private static final int REQ_MANAGE_IMPORT_TREE = 108;
+
     private static final String DIR_MIME = DocumentsContract.Document.MIME_TYPE_DIR;
     private static final String SAVE_REL_PATH = "Users/GrimDawn/Documents/My Games/Grim Dawn/save";
+
     static final String PREFS_NAME = "ogd_prefs";
     static final String PREF_GAME_ROOT = "game_root";
+    static final String PREF_EDITION = "game_edition";
     static final String EXTRA_GAME_ROOT = "game_root";
+
+    private static final int STEP_EDITION = 1;
+    private static final int STEP_STORAGE = 2;
+    private static final int STEP_FOLDERS = 3;
+    private static final int STEP_DRIVER = 4;
+    private static final int STEP_SHADERS = 5;
+    private static final int STEP_INSTALL = 6;
+
+    private static final int DRIVER_SYSTEM = 0;
+    private static final int DRIVER_DOWNLOAD_TURNIP = 1;
+    private static final int DRIVER_IMPORT_ZIP = 2;
+    private static final int DRIVER_EXISTING = 3;
+
     private static final Set<String> GAME_SUBDIRS = new HashSet<>(Arrays.asList(
             "database", "resources", "video", "mods", "dlc",
             "survivalmode1", "survivalmode2", "survivalmode3",
@@ -75,23 +106,81 @@ public final class OgdSetupActivity extends Activity {
         }
     }
 
-    private List<StorageTarget> storageTargets;
-    private File selectedRoot;
-    private LinearLayout storageRow;
-    private TextView pathView;
-    private final List<Button> storageButtons = new ArrayList<>();
-    private TextView checklistView;
-    private TextView statusView;
-    private Button importBtn;
-    private Button playBtn;
-    private Button exportSavesBtn;
-    private Button importSavesBtn;
-    private TextView driverValueView;
-    private Button selectDriverBtn;
-    private Button importDriverBtn;
-    private boolean importing;
+    private static final class DocEntry {
+        final String id;
+        final String name;
+        final boolean isDir;
+        final long size;
+
+        DocEntry(String id, String name, boolean isDir, long size) {
+            this.id = id;
+            this.name = name;
+            this.isDir = isDir;
+            this.size = size;
+        }
+    }
+
+    private static final class FolderInspection {
+        Uri treeUri;
+        boolean valid;
+        boolean hasBase;
+        boolean hasCrucible;
+        String crucibleDetail = "";
+        boolean hasGdx1, hasGdx2, hasGdx3;
+        String standaloneDlc;
+        boolean dlcBundle;
+        String editionLabel = "";
+        DocEntry[] peDocs;
+        final List<String> binaryDetails = new ArrayList<>();
+        final List<String> versionMismatches = new ArrayList<>();
+        final List<String[]> copyPlan = new ArrayList<>();
+        long totalBytes;
+        String errorMessage;
+    }
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    private List<StorageTarget> storageTargets;
+    private File selectedRoot;
+
+    private LinearLayout rootPanel;
+    private LinearLayout stepContainer;
+    private LinearLayout footerRow;
+    private TextView headerTitleView;
+    private TextView headerSubView;
+
+    /* Shared background-work state */
+    private boolean busy;
+
+    /* Wizard state */
+    private boolean wizardMode;
+    private int wizardStep = STEP_EDITION;
+    private OgdEditionInstaller selectedEdition = OgdEditionRegistry.defaultEnabled();
+    private int selectedStorageIndex = 0;
+    private FolderInspection primaryInspection;
+    private FolderInspection extraDlcInspection;
+    private Uri queuedSaveTreeUri;
+    private List<String[]> queuedSavePlan = new ArrayList<>();
+    private String queuedSaveSummary = "";
+    private int driverMode = DRIVER_SYSTEM;
+    private String existingDriverId = "";
+    private Uri queuedDriverZipUri;
+    private String queuedDriverZipName = "";
+    private boolean precompileShaders = true;
+    private int installProgressPermille;
+    private String installStatusText = "";
+    private boolean installFinished;
+    private boolean installSucceeded;
+    private ProgressBar wizardProgressBar;
+    private TextView wizardInstallStatusView;
+    private TextView stepStatusView;
+
+    /* Manage-existing-install state */
+    private TextView manageChecklistView;
+    private TextView manageStatusView;
+    private TextView managePathView;
+    private TextView manageDriverView;
 
     static List<StorageTarget> getStorageTargets(Context ctx) {
         List<StorageTarget> targets = new ArrayList<>();
@@ -126,28 +215,46 @@ public final class OgdSetupActivity extends Activity {
         return targets;
     }
 
+    private static boolean matchesKnownRoot(List<StorageTarget> targets, String path) {
+        if (path == null || path.isEmpty()) return false;
+        File candidate = new File(path);
+        String abs = candidate.getAbsolutePath();
+        for (StorageTarget t : targets) {
+            String base = t.dir.getAbsolutePath();
+            if (abs.equals(base)) return true;
+            for (OgdEditionInstaller ed : OgdEditionRegistry.all()) {
+                if (abs.equals(new File(t.dir, ed.installSubdir()).getAbsolutePath())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     static File resolveGameRoot(Context ctx, String preferredPath) {
         List<StorageTarget> targets = getStorageTargets(ctx);
         if (targets.isEmpty()) return ctx.getExternalFilesDir(null);
 
-        if (preferredPath != null && !preferredPath.isEmpty()) {
-            for (StorageTarget t : targets) {
-                if (preferredPath.equals(t.dir.getAbsolutePath())) return t.dir;
-            }
+        if (matchesKnownRoot(targets, preferredPath)) {
+            return new File(preferredPath);
         }
 
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String savedPath = prefs.getString(PREF_GAME_ROOT, null);
-        if (savedPath != null && !savedPath.isEmpty()) {
-            for (StorageTarget t : targets) {
-                if (savedPath.equals(t.dir.getAbsolutePath())) return t.dir;
-            }
+        if (matchesKnownRoot(targets, savedPath)) {
+            return new File(savedPath);
         }
 
         for (StorageTarget t : targets) {
+            for (OgdEditionInstaller ed : OgdEditionRegistry.all()) {
+                File edDir = new File(t.dir, ed.installSubdir());
+                if (isBaseInstalled(edDir)) return edDir;
+            }
+        }
+        for (StorageTarget t : targets) {
             if (isBaseInstalled(t.dir)) return t.dir;
         }
-        return targets.get(0).dir;
+        return new File(targets.get(0).dir, OgdEditionRegistry.defaultEnabled().installSubdir());
     }
 
     static void saveGameRoot(Context ctx, File root) {
@@ -155,6 +262,14 @@ public final class OgdSetupActivity extends Activity {
         ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .edit()
                 .putString(PREF_GAME_ROOT, root.getAbsolutePath())
+                .apply();
+    }
+
+    private static void saveEditionId(Context ctx, String editionId) {
+        if (editionId == null || editionId.isEmpty()) return;
+        ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putString(PREF_EDITION, editionId)
                 .apply();
     }
 
@@ -169,6 +284,14 @@ public final class OgdSetupActivity extends Activity {
         }
     }
 
+    private static String formatSizeMB(long bytes) {
+        double mb = (double) bytes / (1024.0 * 1024.0);
+        if (mb >= 1024.0) {
+            return String.format(Locale.ROOT, "%.2f GB", mb / 1024.0);
+        }
+        return String.format(Locale.ROOT, "%.1f MB", mb);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -180,10 +303,13 @@ public final class OgdSetupActivity extends Activity {
         }
 
         boolean forceSetup = launch != null && launch.getBooleanExtra("force_setup", false);
+        boolean startWizard = launch != null && launch.getBooleanExtra("start_wizard", false);
         boolean openCrashReport = launch != null && launch.getBooleanExtra("open_crash_report", false);
+
         storageTargets = getStorageTargets(this);
         String extraRoot = launch != null ? launch.getStringExtra(EXTRA_GAME_ROOT) : null;
         selectedRoot = resolveGameRoot(this, extraRoot);
+
         if (openCrashReport) {
             Intent cr = new Intent(this, OgdCrashReportActivity.class);
             cr.putExtra(OgdCrashReportActivity.EXTRA_FROM_CRASH,
@@ -193,6 +319,7 @@ public final class OgdSetupActivity extends Activity {
             finish();
             return;
         }
+
         if (!forceSetup && isBaseInstalled(selectedRoot)) {
             saveGameRoot(this, selectedRoot);
             ApplicationExitInfo crash = OgdCrashReportActivity.findUnseenCrash(this);
@@ -212,205 +339,12 @@ public final class OgdSetupActivity extends Activity {
             return;
         }
 
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setGravity(Gravity.CENTER_HORIZONTAL);
-        panel.setBackgroundColor(0xff101516);
-        int pad = OgdDialogs.dp(this, 24);
-        panel.setPadding(pad, OgdDialogs.dp(this, 16), pad, OgdDialogs.dp(this, 16));
+        initStateFromDevice();
+        wizardMode = startWizard || !isBaseInstalled(selectedRoot);
+        wizardStep = STEP_EDITION;
 
-        TextView title = new TextView(this);
-        title.setText("Open Grim Dawn \u2014 Setup & DLC Installer");
-        title.setTextSize(22);
-        title.setTextColor(0xffe5d3ad);
-        title.setGravity(Gravity.CENTER);
-        panel.addView(title);
-
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Requires Grim Dawn patched to the latest v1.3 PC version (Steam or GOG, 32-bit root folder). Base game only is required \u2014 Crucible, expansions (gdx1\u2013gdx3), and other DLCs are optional.");
-        subtitle.setTextSize(13);
-        subtitle.setTextColor(0xffc9c0ae);
-        subtitle.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = OgdDialogs.dp(this, 8);
-        panel.addView(subtitle, subLp);
-
-        panel.addView(OgdDialogs.sectionLabel(this, "Install Location (all files stay in one app folder)", 10));
-
-        storageRow = new LinearLayout(this);
-        storageRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rowLp.topMargin = OgdDialogs.dp(this, 6);
-        panel.addView(storageRow, rowLp);
-
-        storageButtons.clear();
-        boolean hasSdCard = false;
-        int gap = OgdDialogs.dp(this, 8);
-        for (int i = 0; i < storageTargets.size(); ++i) {
-            final StorageTarget target = storageTargets.get(i);
-            if (target.isSdCard) hasSdCard = true;
-            Button btn = new Button(this);
-            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) bLp.leftMargin = gap;
-            btn.setOnClickListener(v -> {
-                if (importing) return;
-                selectedRoot = target.dir;
-                saveGameRoot(this, selectedRoot);
-                statusView.setText("");
-                updateStorageButtons();
-                refreshStatus();
-            });
-            storageButtons.add(btn);
-            storageRow.addView(btn, bLp);
-        }
-        if (!hasSdCard) {
-            Button noSdBtn = new Button(this);
-            noSdBtn.setText("SD Card (Not Inserted)");
-            OgdDialogs.styleChoiceButton(noSdBtn, false);
-            noSdBtn.setEnabled(false);
-            noSdBtn.setAlpha(0.5f);
-            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (!storageTargets.isEmpty()) bLp.leftMargin = gap;
-            storageRow.addView(noSdBtn, bLp);
-        }
-
-        pathView = new TextView(this);
-        pathView.setTextSize(11);
-        pathView.setTextColor(0xff9a9282);
-        LinearLayout.LayoutParams pathLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        pathLp.topMargin = OgdDialogs.dp(this, 4);
-        panel.addView(pathView, pathLp);
-
-        checklistView = new TextView(this);
-        checklistView.setTextSize(13);
-        checklistView.setTextColor(0xffece5d3);
-        checklistView.setPadding(pad / 2, OgdDialogs.dp(this, 10), pad / 2, OgdDialogs.dp(this, 10));
-        checklistView.setBackgroundColor(0xff161e20);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        clp.topMargin = OgdDialogs.dp(this, 12);
-        panel.addView(checklistView, clp);
-
-        statusView = new TextView(this);
-        statusView.setTextSize(13);
-        statusView.setTextColor(0xffd7bd7b);
-        statusView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = OgdDialogs.dp(this, 12);
-        panel.addView(statusView, slp);
-
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
-        buttons.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = OgdDialogs.dp(this, 14);
-        panel.addView(buttons, blp);
-
-        importBtn = new Button(this);
-        importBtn.setText("Import PC Folder (Steam / GOG / DLC)");
-        OgdDialogs.styleActionButton(importBtn, false);
-        importBtn.setOnClickListener(v -> openFolderPicker());
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f);
-        buttons.addView(importBtn, ilp);
-
-        playBtn = new Button(this);
-        playBtn.setText("Play Grim Dawn");
-        OgdDialogs.styleActionButton(playBtn, true);
-        playBtn.setOnClickListener(v -> launchGame());
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f);
-        plp.leftMargin = OgdDialogs.dp(this, 10);
-        buttons.addView(playBtn, plp);
-
-        LinearLayout saveRow = new LinearLayout(this);
-        saveRow.setOrientation(LinearLayout.HORIZONTAL);
-        saveRow.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams srp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        srp.topMargin = OgdDialogs.dp(this, 8);
-        panel.addView(saveRow, srp);
-
-        exportSavesBtn = new Button(this);
-        exportSavesBtn.setText("Export Saves (Backup)");
-        OgdDialogs.styleChoiceButton(exportSavesBtn, false);
-        exportSavesBtn.setOnClickListener(v -> openSaveTreePicker(REQ_EXPORT_SAVES, true));
-        LinearLayout.LayoutParams eslp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        saveRow.addView(exportSavesBtn, eslp);
-
-        importSavesBtn = new Button(this);
-        importSavesBtn.setText("Import Saves (Restore)");
-        OgdDialogs.styleChoiceButton(importSavesBtn, false);
-        importSavesBtn.setOnClickListener(v -> openSaveTreePicker(REQ_IMPORT_SAVES, false));
-        LinearLayout.LayoutParams islp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        islp.leftMargin = OgdDialogs.dp(this, 10);
-        saveRow.addView(importSavesBtn, islp);
-
-        Button crashBtn = new Button(this);
-        crashBtn.setText("Crash Report / Logs");
-        OgdDialogs.styleChoiceButton(crashBtn, false);
-        crashBtn.setOnClickListener(v -> {
-            Intent cr = new Intent(this, OgdCrashReportActivity.class);
-            if (selectedRoot != null) cr.putExtra(EXTRA_GAME_ROOT, selectedRoot.getAbsolutePath());
-            startActivity(cr);
-        });
-        LinearLayout.LayoutParams crlp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        crlp.leftMargin = OgdDialogs.dp(this, 10);
-        saveRow.addView(crashBtn, crlp);
-
-        panel.addView(OgdDialogs.sectionLabel(this, "GPU Driver (Adreno / Turnip)", 10));
-        LinearLayout driverRow = new LinearLayout(this);
-        driverRow.setOrientation(LinearLayout.HORIZONTAL);
-        driverRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams drp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        drp.topMargin = OgdDialogs.dp(this, 6);
-        panel.addView(driverRow, drp);
-
-        driverValueView = new TextView(this);
-        driverValueView.setTextSize(13);
-        driverValueView.setTextColor(0xffece5d3);
-        driverValueView.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6), OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
-        driverValueView.setBackgroundColor(0xff161e20);
-        LinearLayout.LayoutParams dvlp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f);
-        driverRow.addView(driverValueView, dvlp);
-
-        selectDriverBtn = new Button(this);
-        selectDriverBtn.setText("Select Driver");
-        OgdDialogs.styleChoiceButton(selectDriverBtn, false);
-        selectDriverBtn.setOnClickListener(v -> showDriverChooser());
-        LinearLayout.LayoutParams sdlp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f);
-        sdlp.leftMargin = OgdDialogs.dp(this, 8);
-        driverRow.addView(selectDriverBtn, sdlp);
-
-        importDriverBtn = new Button(this);
-        importDriverBtn.setText("Import Driver (.zip)");
-        OgdDialogs.styleChoiceButton(importDriverBtn, false);
-        importDriverBtn.setOnClickListener(v -> openDriverPicker());
-        LinearLayout.LayoutParams idlp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.95f);
-        idlp.leftMargin = OgdDialogs.dp(this, 8);
-        driverRow.addView(importDriverBtn, idlp);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(0xff101516);
-        scroll.addView(panel);
-        setContentView(scroll);
-
-        refreshStatus();
+        buildShellLayout();
+        renderUi();
     }
 
     @Override
@@ -419,25 +353,789 @@ public final class OgdSetupActivity extends Activity {
         executor.shutdownNow();
     }
 
-    private void updateStorageButtons() {
-        if (storageTargets == null) return;
-        String selPath = selectedRoot != null ? selectedRoot.getAbsolutePath() : "";
-        for (int i = 0; i < storageTargets.size() && i < storageButtons.size(); ++i) {
-            StorageTarget target = storageTargets.get(i);
-            Button btn = storageButtons.get(i);
-            boolean isSelected = selPath.equals(target.dir.getAbsolutePath());
-            btn.setText(target.label + " (" + formatFreeSpace(target.dir) + ")");
-            OgdDialogs.styleChoiceButton(btn, isSelected);
-            btn.setEnabled(!importing);
+    @Override
+    public void onBackPressed() {
+        if (busy) return;
+        if (wizardMode) {
+            if (wizardStep > STEP_EDITION && !installSucceeded) {
+                wizardStep--;
+                renderUi();
+                return;
+            }
+            if (isBaseInstalled(selectedRoot)) {
+                wizardMode = false;
+                renderUi();
+                return;
+            }
         }
-        if (pathView != null) {
-            pathView.setText("Folder: " + (selectedRoot != null ? selectedRoot.getAbsolutePath() : "Unavailable"));
+        super.onBackPressed();
+    }
+
+    private void initStateFromDevice() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String savedEd = prefs.getString(PREF_EDITION, "gog");
+        OgdEditionInstaller ed = OgdEditionRegistry.byId(savedEd);
+        if (ed.isEnabled()) selectedEdition = ed;
+
+        if (selectedRoot != null && storageTargets != null) {
+            String abs = selectedRoot.getAbsolutePath();
+            for (int i = 0; i < storageTargets.size(); ++i) {
+                if (abs.startsWith(storageTargets.get(i).dir.getAbsolutePath())) {
+                    selectedStorageIndex = i;
+                    break;
+                }
+            }
+        }
+
+        String selDriver = OgdDriverManager.getSelectedDriverId(this);
+        if (selDriver != null && !selDriver.isEmpty()) {
+            driverMode = DRIVER_EXISTING;
+            existingDriverId = selDriver;
+        } else {
+            driverMode = DRIVER_SYSTEM;
+        }
+
+        precompileShaders = readPrecompileSetting(selectedRoot);
+    }
+
+    private void buildShellLayout() {
+        rootPanel = new LinearLayout(this);
+        rootPanel.setOrientation(LinearLayout.VERTICAL);
+        rootPanel.setBackgroundColor(0xff101516);
+        int pad = OgdDialogs.dp(this, 22);
+        rootPanel.setPadding(pad, OgdDialogs.dp(this, 14), pad, OgdDialogs.dp(this, 14));
+
+        headerTitleView = new TextView(this);
+        headerTitleView.setTextSize(21);
+        headerTitleView.setTextColor(0xffe5d3ad);
+        headerTitleView.setGravity(Gravity.CENTER);
+        rootPanel.addView(headerTitleView);
+
+        headerSubView = new TextView(this);
+        headerSubView.setTextSize(12.5f);
+        headerSubView.setTextColor(0xffc9c0ae);
+        headerSubView.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = OgdDialogs.dp(this, 4);
+        rootPanel.addView(headerSubView, slp);
+
+        stepContainer = new LinearLayout(this);
+        stepContainer.setOrientation(LinearLayout.VERTICAL);
+
+        ScrollView midScroll = new ScrollView(this);
+        midScroll.setFillViewport(true);
+        midScroll.addView(stepContainer, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        mlp.topMargin = OgdDialogs.dp(this, 8);
+        rootPanel.addView(midScroll, mlp);
+
+        footerRow = new LinearLayout(this);
+        footerRow.setOrientation(LinearLayout.HORIZONTAL);
+        footerRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        flp.topMargin = OgdDialogs.dp(this, 10);
+        rootPanel.addView(footerRow, flp);
+
+        setContentView(rootPanel, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void renderUi() {
+        stepContainer.removeAllViews();
+        footerRow.removeAllViews();
+        wizardProgressBar = null;
+        wizardInstallStatusView = null;
+        stepStatusView = null;
+
+        if (wizardMode) {
+            renderWizard();
+        } else {
+            renderManageExisting();
         }
     }
 
-    private void refreshStatus() {
-        updateStorageButtons();
-        File root = selectedRoot;
+    private void renderWizard() {
+        String stepName;
+        switch (wizardStep) {
+            case STEP_EDITION: stepName = "Step 1 of 6 \u2014 Choose Game Edition"; break;
+            case STEP_STORAGE: stepName = "Step 2 of 6 \u2014 Install Location"; break;
+            case STEP_FOLDERS: stepName = "Step 3 of 6 \u2014 Select Game & DLC Folders"; break;
+            case STEP_DRIVER:  stepName = "Step 4 of 6 \u2014 Vulkan GPU Driver"; break;
+            case STEP_SHADERS: stepName = "Step 5 of 6 \u2014 Shader Precompilation"; break;
+            default:           stepName = "Step 6 of 6 \u2014 Review & Install"; break;
+        }
+        headerTitleView.setText("Open Grim Dawn \u2014 Setup Wizard");
+        headerSubView.setText(stepName);
+
+        addStepProgressBar();
+
+        switch (wizardStep) {
+            case STEP_EDITION: renderStepEdition(); break;
+            case STEP_STORAGE: renderStepStorage(); break;
+            case STEP_FOLDERS: renderStepFolders(); break;
+            case STEP_DRIVER:  renderStepDriver();  break;
+            case STEP_SHADERS: renderStepShaders(); break;
+            case STEP_INSTALL: renderStepInstall(); break;
+        }
+    }
+
+    private void addStepProgressBar() {
+        LinearLayout pills = new LinearLayout(this);
+        pills.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, OgdDialogs.dp(this, 6));
+        lp.bottomMargin = OgdDialogs.dp(this, 10);
+        int gap = OgdDialogs.dp(this, 4);
+        for (int s = STEP_EDITION; s <= STEP_INSTALL; ++s) {
+            View bar = new View(this);
+            bar.setBackgroundColor(s <= wizardStep ? 0xffd7bd7b : 0xff283234);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            if (s > STEP_EDITION) blp.leftMargin = gap;
+            pills.addView(bar, blp);
+        }
+        stepContainer.addView(pills, lp);
+    }
+
+    private File wizardTargetRoot() {
+        if (storageTargets == null || storageTargets.isEmpty()) return selectedRoot;
+        int idx = Math.max(0, Math.min(selectedStorageIndex, storageTargets.size() - 1));
+        return new File(storageTargets.get(idx).dir, selectedEdition.installSubdir());
+    }
+
+    private void renderStepEdition() {
+        TextView intro = makeInfoCard(
+                "Select which PC version of Grim Dawn you are installing.\n"
+                        + "Each edition installs into its own dedicated app folder so GOG and Steam builds stay cleanly separated.");
+        stepContainer.addView(intro);
+
+        LinearLayout cards = new LinearLayout(this);
+        cards.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = OgdDialogs.dp(this, 14);
+        stepContainer.addView(cards, clp);
+
+        List<OgdEditionInstaller> editions = OgdEditionRegistry.all();
+        int gap = OgdDialogs.dp(this, 14);
+        for (int i = 0; i < editions.size(); ++i) {
+            final OgdEditionInstaller ed = editions.get(i);
+            Button btn = new Button(this);
+            btn.setText(ed.displayName() + "\n" + ed.subtitle());
+            btn.setAllCaps(false);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(OgdDialogs.dp(this, 16), OgdDialogs.dp(this, 24),
+                    OgdDialogs.dp(this, 16), OgdDialogs.dp(this, 24));
+            styleEditionCardButton(btn, ed.isEnabled());
+            btn.setEnabled(ed.isEnabled());
+            if (ed.isEnabled()) {
+                btn.setOnClickListener(v -> {
+                    selectedEdition = ed;
+                    saveEditionId(this, ed.id());
+                    wizardStep = STEP_STORAGE;
+                    renderUi();
+                });
+            }
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) blp.leftMargin = gap;
+            cards.addView(btn, blp);
+        }
+
+        if (isBaseInstalled(selectedRoot)) {
+            Button backManage = new Button(this);
+            backManage.setText("\u2190 Manage Existing Install");
+            OgdDialogs.styleChoiceButton(backManage, false);
+            backManage.setOnClickListener(v -> {
+                wizardMode = false;
+                renderUi();
+            });
+            footerRow.addView(backManage);
+        }
+
+        addSpacer(footerRow);
+
+        Button crashBtn = new Button(this);
+        crashBtn.setText("Crash Report / Logs");
+        OgdDialogs.styleChoiceButton(crashBtn, false);
+        crashBtn.setOnClickListener(v -> openCrashReportScreen());
+        footerRow.addView(crashBtn);
+    }
+
+    private void renderStepStorage() {
+        TextView info = makeInfoCard(
+                "Edition: " + selectedEdition.displayName() + " \u2014 " + selectedEdition.subtitle() + "\n"
+                        + selectedEdition.requiredVersionSummary());
+        stepContainer.addView(info);
+
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Choose Storage Location", 12));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = OgdDialogs.dp(this, 6);
+        stepContainer.addView(row, rlp);
+
+        int gap = OgdDialogs.dp(this, 8);
+        boolean hasSd = false;
+        for (int i = 0; i < storageTargets.size(); ++i) {
+            final int idx = i;
+            StorageTarget t = storageTargets.get(i);
+            if (t.isSdCard) hasSd = true;
+            File candidateRoot = new File(t.dir, selectedEdition.installSubdir());
+            boolean hasExisting = isBaseInstalled(candidateRoot);
+            Button btn = new Button(this);
+            btn.setText(t.label + " (" + formatFreeSpace(t.dir) + ")" + (hasExisting ? " [Installed]" : ""));
+            OgdDialogs.styleChoiceButton(btn, idx == selectedStorageIndex);
+            btn.setOnClickListener(v -> {
+                selectedStorageIndex = idx;
+                renderUi();
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) blp.leftMargin = gap;
+            row.addView(btn, blp);
+        }
+        if (!hasSd) {
+            Button noSd = new Button(this);
+            noSd.setText("SD Card (Not Inserted)");
+            OgdDialogs.styleChoiceButton(noSd, false);
+            noSd.setEnabled(false);
+            noSd.setAlpha(0.5f);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (!storageTargets.isEmpty()) blp.leftMargin = gap;
+            row.addView(noSd, blp);
+        }
+
+        File targetRoot = wizardTargetRoot();
+        boolean legacyParentInstalled = !storageTargets.isEmpty()
+                && isBaseInstalled(storageTargets.get(Math.min(selectedStorageIndex, storageTargets.size() - 1)).dir);
+        StringBuilder pathNote = new StringBuilder();
+        pathNote.append("Install Folder: ").append(targetRoot != null ? targetRoot.getAbsolutePath() : "Unavailable");
+        if (targetRoot != null && isBaseInstalled(targetRoot)) {
+            pathNote.append("\n[Existing ").append(selectedEdition.displayName()).append(" install found here]");
+        } else if (legacyParentInstalled) {
+            pathNote.append("\n[Note: a legacy install exists in the parent folder; fresh wizard installs use the isolated /")
+                    .append(selectedEdition.installSubdir()).append(" folder]");
+        }
+        TextView pathCard = makeInfoCard(pathNote.toString());
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = OgdDialogs.dp(this, 10);
+        stepContainer.addView(pathCard, plp);
+
+        addWizardBackNextFooter(true);
+    }
+
+    private void renderStepFolders() {
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        int gap = OgdDialogs.dp(this, 8);
+
+        Button pickMainBtn = new Button(this);
+        pickMainBtn.setText(selectedEdition.sourceFolderPrompt());
+        OgdDialogs.styleActionButton(pickMainBtn, true);
+        pickMainBtn.setEnabled(!busy);
+        pickMainBtn.setOnClickListener(v -> openTreePicker(REQ_WIZARD_PRIMARY_TREE, false));
+        actions.addView(pickMainBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+
+        Button pickDlcBtn = new Button(this);
+        pickDlcBtn.setText("+ Separate DLC Folder");
+        OgdDialogs.styleChoiceButton(pickDlcBtn, extraDlcInspection != null && extraDlcInspection.valid);
+        pickDlcBtn.setEnabled(!busy);
+        pickDlcBtn.setOnClickListener(v -> openTreePicker(REQ_WIZARD_EXTRA_DLC, false));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
+        dlp.leftMargin = gap;
+        actions.addView(pickDlcBtn, dlp);
+
+        Button pickSaveBtn = new Button(this);
+        pickSaveBtn.setText("Restore Save Backup");
+        OgdDialogs.styleChoiceButton(pickSaveBtn, queuedSaveTreeUri != null);
+        pickSaveBtn.setEnabled(!busy);
+        pickSaveBtn.setOnClickListener(v -> openTreePicker(REQ_WIZARD_SAVE_RESTORE, false));
+        LinearLayout.LayoutParams svlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
+        svlp.leftMargin = gap;
+        actions.addView(pickSaveBtn, svlp);
+
+        stepContainer.addView(actions);
+
+        TextView card = makeInfoCard(buildFolderInspectionSummary());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = OgdDialogs.dp(this, 10);
+        stepContainer.addView(card, clp);
+
+        stepStatusView = makeStatusText();
+        stepContainer.addView(stepStatusView);
+        if (busy) stepStatusView.setText("Inspecting selected folder (no files copied yet)...");
+
+        boolean targetAlreadyInstalled = isBaseInstalled(wizardTargetRoot());
+        boolean canContinue = !busy && ((primaryInspection != null && primaryInspection.valid) || targetAlreadyInstalled);
+        addWizardBackNextFooter(canContinue);
+    }
+
+    private String buildFolderInspectionSummary() {
+        File targetRoot = wizardTargetRoot();
+        boolean targetInstalled = isBaseInstalled(targetRoot);
+        if (primaryInspection == null) {
+            if (targetInstalled) {
+                return buildInstalledChecklist(targetRoot, selectedEdition.displayName() + " (Already Installed)")
+                        + "\n\nNo new folder selected \u2014 you can still add a separate DLC folder, queue a save restore, or tap Next.";
+            }
+            return "Nothing selected yet.\n"
+                    + "Tap \"" + selectedEdition.sourceFolderPrompt() + "\" to validate your 32-bit PC binaries and scan for DLCs upfront before anything is copied.";
+        }
+        if (!primaryInspection.valid) {
+            return "[Error] " + (primaryInspection.errorMessage != null ? primaryInspection.errorMessage : "Invalid folder.");
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("Detected Source: ").append(primaryInspection.editionLabel).append('\n');
+        sb.append(primaryInspection.hasBase ? "[OK] Base Game + 32-bit Binaries\n" : "[Optional] Standalone DLC / Bundle\n");
+        for (String b : primaryInspection.binaryDetails) {
+            sb.append("     ").append(b).append('\n');
+        }
+        sb.append(primaryInspection.hasCrucible
+                ? "[OK] Crucible DLC (" + primaryInspection.crucibleDetail + ")\n"
+                : "[Optional] Crucible DLC (not in folder)\n");
+        sb.append(primaryInspection.hasGdx1 ? "[OK] " : "[Optional] ").append("Ashes of Malmouth (gdx1/)\n");
+        sb.append(primaryInspection.hasGdx2 ? "[OK] " : "[Optional] ").append("Forgotten Gods (gdx2/)\n");
+        sb.append(primaryInspection.hasGdx3 ? "[OK] " : "[Optional] ").append("Fangs of Asterkarn (gdx3/)\n");
+        sb.append("Queued Copy: ").append(primaryInspection.copyPlan.size()).append(" files (")
+                .append(formatSizeMB(primaryInspection.totalBytes)).append(")");
+
+        if (!primaryInspection.versionMismatches.isEmpty()) {
+            sb.append("\n[WARNING] Binary version mismatch against GOG v1.3.1.1 (2026-11-13) \u2014 verify your PC patch version!");
+        }
+        if (extraDlcInspection != null && extraDlcInspection.valid) {
+            sb.append("\n[+DLC] Additional DLC folder queued: ").append(extraDlcInspection.copyPlan.size())
+                    .append(" files (").append(formatSizeMB(extraDlcInspection.totalBytes)).append(")");
+        }
+        if (queuedSaveTreeUri != null) {
+            sb.append("\n[+Saves] ").append(queuedSaveSummary);
+        }
+        return sb.toString();
+    }
+
+    private void renderStepDriver() {
+        List<OgdDriverManager.DriverInfo> installedDrivers = OgdDriverManager.listDrivers(this);
+
+        TextView intro = makeInfoCard(
+                "Choose which Vulkan GPU driver to configure during install.\n"
+                        + "System Default (Qualcomm) works out-of-the-box; Mainline Turnip is downloaded or imported during the final Install step.");
+        stepContainer.addView(intro);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = OgdDialogs.dp(this, 10);
+        stepContainer.addView(row, rlp);
+
+        int gap = OgdDialogs.dp(this, 8);
+        Button sysBtn = new Button(this);
+        sysBtn.setText("System Default (Qualcomm / Device Vulkan)");
+        OgdDialogs.styleChoiceButton(sysBtn, driverMode == DRIVER_SYSTEM);
+        sysBtn.setOnClickListener(v -> {
+            driverMode = DRIVER_SYSTEM;
+            renderUi();
+        });
+        row.addView(sysBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button dlBtn = new Button(this);
+        dlBtn.setText("Download Latest Mainline Turnip (during Install step)");
+        OgdDialogs.styleChoiceButton(dlBtn, driverMode == DRIVER_DOWNLOAD_TURNIP);
+        dlBtn.setOnClickListener(v -> {
+            driverMode = DRIVER_DOWNLOAD_TURNIP;
+            renderUi();
+        });
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = gap;
+        row.addView(dlBtn, mlp);
+
+        Button zipBtn = new Button(this);
+        String zipLabel = (driverMode == DRIVER_IMPORT_ZIP && !queuedDriverZipName.isEmpty())
+                ? "Import Custom Driver (.zip): " + queuedDriverZipName
+                : "Import Custom Driver (.zip)...";
+        zipBtn.setText(zipLabel);
+        OgdDialogs.styleChoiceButton(zipBtn, driverMode == DRIVER_IMPORT_ZIP);
+        zipBtn.setOnClickListener(v -> openDriverPicker(REQ_WIZARD_DRIVER_ZIP));
+        row.addView(zipBtn, mlp);
+
+        if (!installedDrivers.isEmpty()) {
+            String currentLabel = OgdDriverManager.getSelectedDriverName(this);
+            for (OgdDriverManager.DriverInfo d : installedDrivers) {
+                if (d.id.equals(existingDriverId)) {
+                    currentLabel = d.displayName();
+                    break;
+                }
+            }
+            Button existingBtn = new Button(this);
+            existingBtn.setText("Use Already-Installed Driver: " + currentLabel);
+            OgdDialogs.styleChoiceButton(existingBtn, driverMode == DRIVER_EXISTING);
+            existingBtn.setOnClickListener(v -> showExistingDriverPicker(installedDrivers, true));
+            row.addView(existingBtn, mlp);
+        }
+
+        addWizardBackNextFooter(true);
+    }
+
+    private void renderStepShaders() {
+        TextView intro = makeInfoCard(
+                "OpenGrimDawn can precompile all 2,310 game shaders upfront from Shaders.arc on first launch so gameplay stays free of shader stutter.\n"
+                        + "Typical first-time duration on Odin: ~15s on Turnip v32 or ~41s on Qualcomm System Default (cached per GPU driver).");
+        stepContainer.addView(intro);
+
+        Button toggleBtn = new Button(this);
+        toggleBtn.setText((precompileShaders ? "[\u2713] " : "[  ] ")
+                + "Precompile all game shaders on first launch (Recommended)");
+        OgdDialogs.styleChoiceButton(toggleBtn, precompileShaders);
+        toggleBtn.setOnClickListener(v -> {
+            precompileShaders = !precompileShaders;
+            renderUi();
+        });
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = OgdDialogs.dp(this, 14);
+        stepContainer.addView(toggleBtn, tlp);
+
+        TextView note = makeInfoCard(precompileShaders
+                ? "Will write precompile_shaders = 1 to scaling.ini. Shaders will compile automatically on first boot (you can also re-run anytime from L3+R3 \u2192 Driver)."
+                : "Will write precompile_shaders = 0 to scaling.ini. You can compile all shaders manually later from the L3+R3 \u2192 Driver tab.");
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = OgdDialogs.dp(this, 10);
+        stepContainer.addView(note, nlp);
+
+        addWizardBackNextFooter(true);
+    }
+
+    private void renderStepInstall() {
+        File targetRoot = wizardTargetRoot();
+        StringBuilder sum = new StringBuilder();
+        sum.append("Edition: ").append(selectedEdition.displayName()).append('\n');
+        sum.append("Install Location: ").append(targetRoot != null ? targetRoot.getAbsolutePath() : "?").append('\n');
+
+        int totalFiles = 0;
+        long totalBytes = 0;
+        if (primaryInspection != null && primaryInspection.valid) {
+            totalFiles += primaryInspection.copyPlan.size();
+            totalBytes += primaryInspection.totalBytes;
+        }
+        if (extraDlcInspection != null && extraDlcInspection.valid) {
+            totalFiles += extraDlcInspection.copyPlan.size();
+            totalBytes += extraDlcInspection.totalBytes;
+        }
+        sum.append("Game & DLC Files: ");
+        if (totalFiles > 0) {
+            sum.append(totalFiles).append(" files (").append(formatSizeMB(totalBytes)).append(")");
+        } else {
+            sum.append("Use existing installation in target folder");
+        }
+        sum.append('\n');
+        sum.append("Vulkan Driver: ").append(describeQueuedDriver()).append('\n');
+        sum.append("Shader Precompilation: ").append(precompileShaders ? "On (first launch)" : "Off (manual in-game)");
+        if (queuedSaveTreeUri != null) {
+            sum.append('\n').append("Save Restore: ").append(queuedSaveSummary);
+        }
+
+        stepContainer.addView(makeInfoCard(sum.toString()));
+
+        wizardProgressBar = createThemedProgressBar();
+        wizardProgressBar.setMax(1000);
+        wizardProgressBar.setProgress(installProgressPermille);
+        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, OgdDialogs.dp(this, 18));
+        pblp.topMargin = OgdDialogs.dp(this, 14);
+        stepContainer.addView(wizardProgressBar, pblp);
+
+        wizardInstallStatusView = makeStatusText();
+        if (!installStatusText.isEmpty()) {
+            wizardInstallStatusView.setText(installStatusText);
+        } else {
+            wizardInstallStatusView.setText("Review settings above and tap Start Install.");
+        }
+        stepContainer.addView(wizardInstallStatusView);
+
+        if (busy) {
+            Button workingBtn = new Button(this);
+            workingBtn.setText("Installing...");
+            OgdDialogs.styleActionButton(workingBtn, false);
+            workingBtn.setEnabled(false);
+            addSpacer(footerRow);
+            footerRow.addView(workingBtn);
+        } else if (installFinished && installSucceeded) {
+            Button manageBtn = new Button(this);
+            manageBtn.setText("Manage Install");
+            OgdDialogs.styleChoiceButton(manageBtn, false);
+            manageBtn.setOnClickListener(v -> {
+                wizardMode = false;
+                renderUi();
+            });
+            footerRow.addView(manageBtn);
+
+            addSpacer(footerRow);
+
+            Button playBtn = new Button(this);
+            playBtn.setText("Play Grim Dawn");
+            OgdDialogs.styleActionButton(playBtn, true);
+            playBtn.setOnClickListener(v -> launchGame());
+            footerRow.addView(playBtn);
+        } else {
+            Button backBtn = new Button(this);
+            backBtn.setText("\u2190 Back");
+            OgdDialogs.styleChoiceButton(backBtn, false);
+            backBtn.setOnClickListener(v -> {
+                wizardStep = STEP_SHADERS;
+                renderUi();
+            });
+            footerRow.addView(backBtn);
+
+            addSpacer(footerRow);
+
+            Button startBtn = new Button(this);
+            startBtn.setText(installFinished ? "Retry Install" : "Start Install");
+            OgdDialogs.styleActionButton(startBtn, true);
+            startBtn.setOnClickListener(v -> executeWizardInstall());
+            footerRow.addView(startBtn);
+        }
+    }
+
+    private String describeQueuedDriver() {
+        switch (driverMode) {
+            case DRIVER_DOWNLOAD_TURNIP:
+                return "Download Latest Mainline Turnip";
+            case DRIVER_IMPORT_ZIP:
+                return queuedDriverZipName.isEmpty() ? "Import Custom Driver (.zip)" : "Import " + queuedDriverZipName;
+            case DRIVER_EXISTING:
+                for (OgdDriverManager.DriverInfo d : OgdDriverManager.listDrivers(this)) {
+                    if (d.id.equals(existingDriverId)) return d.displayName();
+                }
+                return OgdDriverManager.getSelectedDriverName(this);
+            default:
+                return "System Default (Qualcomm / Device Vulkan)";
+        }
+    }
+
+    private void addWizardBackNextFooter(boolean canNext) {
+        Button backBtn = new Button(this);
+        backBtn.setText("\u2190 Back");
+        OgdDialogs.styleChoiceButton(backBtn, false);
+        backBtn.setEnabled(!busy);
+        backBtn.setOnClickListener(v -> {
+            if (wizardStep > STEP_EDITION) {
+                wizardStep--;
+                renderUi();
+            }
+        });
+        footerRow.addView(backBtn);
+
+        addSpacer(footerRow);
+
+        Button nextBtn = new Button(this);
+        nextBtn.setText("Next \u2192");
+        OgdDialogs.styleActionButton(nextBtn, true);
+        nextBtn.setEnabled(canNext && !busy);
+        nextBtn.setOnClickListener(v -> {
+            if (wizardStep < STEP_INSTALL) {
+                wizardStep++;
+                renderUi();
+            }
+        });
+        footerRow.addView(nextBtn);
+    }
+
+    private void renderManageExisting() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        OgdEditionInstaller activeEd = OgdEditionRegistry.byId(prefs.getString(PREF_EDITION, "gog"));
+        headerTitleView.setText("Open Grim Dawn \u2014 Manage Install (" + activeEd.displayName() + ")");
+        headerSubView.setText("Base game is ready. Launch directly, add DLCs/saves, switch Vulkan driver, or re-run Setup Wizard.");
+
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Install Location", 4));
+        LinearLayout storageRow = new LinearLayout(this);
+        storageRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams srp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srp.topMargin = OgdDialogs.dp(this, 6);
+        stepContainer.addView(storageRow, srp);
+
+        int gap = OgdDialogs.dp(this, 8);
+        boolean hasSd = false;
+        String selPath = selectedRoot != null ? selectedRoot.getAbsolutePath() : "";
+        for (int i = 0; i < storageTargets.size(); ++i) {
+            final StorageTarget target = storageTargets.get(i);
+            if (target.isSdCard) hasSd = true;
+            File candidateEd = new File(target.dir, activeEd.installSubdir());
+            final File chooseDir = isBaseInstalled(candidateEd) || !isBaseInstalled(target.dir)
+                    ? candidateEd : target.dir;
+            boolean isSel = selPath.equals(target.dir.getAbsolutePath())
+                    || selPath.equals(candidateEd.getAbsolutePath());
+            Button btn = new Button(this);
+            btn.setText(target.label + " (" + formatFreeSpace(target.dir) + ")");
+            OgdDialogs.styleChoiceButton(btn, isSel);
+            btn.setEnabled(!busy);
+            btn.setOnClickListener(v -> {
+                if (busy) return;
+                selectedRoot = isBaseInstalled(target.dir) && !isBaseInstalled(candidateEd) ? target.dir : chooseDir;
+                saveGameRoot(this, selectedRoot);
+                renderUi();
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) blp.leftMargin = gap;
+            storageRow.addView(btn, blp);
+        }
+        if (!hasSd) {
+            Button noSd = new Button(this);
+            noSd.setText("SD Card (Not Inserted)");
+            OgdDialogs.styleChoiceButton(noSd, false);
+            noSd.setEnabled(false);
+            noSd.setAlpha(0.5f);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (!storageTargets.isEmpty()) blp.leftMargin = gap;
+            storageRow.addView(noSd, blp);
+        }
+
+        managePathView = new TextView(this);
+        managePathView.setTextSize(11);
+        managePathView.setTextColor(0xff9a9282);
+        managePathView.setText("Folder: " + (selectedRoot != null ? selectedRoot.getAbsolutePath() : "Unavailable"));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = OgdDialogs.dp(this, 4);
+        stepContainer.addView(managePathView, plp);
+
+        manageChecklistView = makeInfoCard(buildInstalledChecklist(selectedRoot, activeEd.displayName()));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = OgdDialogs.dp(this, 8);
+        stepContainer.addView(manageChecklistView, clp);
+
+        manageStatusView = makeStatusText();
+        stepContainer.addView(manageStatusView);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = OgdDialogs.dp(this, 8);
+        stepContainer.addView(actions, alp);
+
+        Button addFolderBtn = new Button(this);
+        addFolderBtn.setText("Add / Re-import PC Folder or DLC");
+        OgdDialogs.styleChoiceButton(addFolderBtn, false);
+        addFolderBtn.setEnabled(!busy);
+        addFolderBtn.setOnClickListener(v -> openTreePicker(REQ_MANAGE_IMPORT_TREE, false));
+        actions.addView(addFolderBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f));
+
+        Button wizardBtn = new Button(this);
+        wizardBtn.setText("Run Setup Wizard");
+        OgdDialogs.styleChoiceButton(wizardBtn, false);
+        wizardBtn.setEnabled(!busy);
+        wizardBtn.setOnClickListener(v -> {
+            wizardMode = true;
+            wizardStep = STEP_EDITION;
+            installFinished = false;
+            installSucceeded = false;
+            renderUi();
+        });
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f);
+        wlp.leftMargin = gap;
+        actions.addView(wizardBtn, wlp);
+
+        LinearLayout saveRow = new LinearLayout(this);
+        saveRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams svrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        svrLp.topMargin = gap;
+        stepContainer.addView(saveRow, svrLp);
+
+        Button exportSavesBtn = new Button(this);
+        exportSavesBtn.setText("Export Saves");
+        OgdDialogs.styleChoiceButton(exportSavesBtn, false);
+        exportSavesBtn.setEnabled(!busy);
+        exportSavesBtn.setOnClickListener(v -> openTreePicker(REQ_EXPORT_SAVES, true));
+        saveRow.addView(exportSavesBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button importSavesBtn = new Button(this);
+        importSavesBtn.setText("Import Saves");
+        OgdDialogs.styleChoiceButton(importSavesBtn, false);
+        importSavesBtn.setEnabled(!busy);
+        importSavesBtn.setOnClickListener(v -> openTreePicker(REQ_IMPORT_SAVES, false));
+        LinearLayout.LayoutParams islp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        islp.leftMargin = gap;
+        saveRow.addView(importSavesBtn, islp);
+
+        Button crashBtn = new Button(this);
+        crashBtn.setText("Crash Report / Logs");
+        OgdDialogs.styleChoiceButton(crashBtn, false);
+        crashBtn.setEnabled(!busy);
+        crashBtn.setOnClickListener(v -> openCrashReportScreen());
+        LinearLayout.LayoutParams crlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        crlp.leftMargin = gap;
+        saveRow.addView(crashBtn, crlp);
+
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "GPU Driver (Adreno / Turnip)", 10));
+        LinearLayout drvRow = new LinearLayout(this);
+        drvRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = OgdDialogs.dp(this, 6);
+        stepContainer.addView(drvRow, dlp);
+
+        manageDriverView = new TextView(this);
+        manageDriverView.setTextSize(12.5f);
+        manageDriverView.setTextColor(0xffece5d3);
+        manageDriverView.setBackgroundColor(0xff161e20);
+        manageDriverView.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6),
+                OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
+        manageDriverView.setText("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
+        drvRow.addView(manageDriverView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+
+        Button selDrvBtn = new Button(this);
+        selDrvBtn.setText("Select Driver");
+        OgdDialogs.styleChoiceButton(selDrvBtn, false);
+        selDrvBtn.setEnabled(!busy);
+        selDrvBtn.setOnClickListener(v -> showExistingDriverPicker(OgdDriverManager.listDrivers(this), false));
+        LinearLayout.LayoutParams sdl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f);
+        sdl.leftMargin = gap;
+        drvRow.addView(selDrvBtn, sdl);
+
+        Button dlTurnipBtn = new Button(this);
+        dlTurnipBtn.setText("Download Turnip");
+        OgdDialogs.styleChoiceButton(dlTurnipBtn, false);
+        dlTurnipBtn.setEnabled(!busy);
+        dlTurnipBtn.setOnClickListener(v -> downloadTurnipNow());
+        LinearLayout.LayoutParams dtl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f);
+        dtl.leftMargin = gap;
+        drvRow.addView(dlTurnipBtn, dtl);
+
+        Button impDrvBtn = new Button(this);
+        impDrvBtn.setText("Import .zip");
+        OgdDialogs.styleChoiceButton(impDrvBtn, false);
+        impDrvBtn.setEnabled(!busy);
+        impDrvBtn.setOnClickListener(v -> openDriverPicker(REQ_IMPORT_DRIVER_NOW));
+        LinearLayout.LayoutParams idl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f);
+        idl.leftMargin = gap;
+        drvRow.addView(impDrvBtn, idl);
+
+        addSpacer(footerRow);
+        Button playBtn = new Button(this);
+        playBtn.setText("Play Grim Dawn");
+        OgdDialogs.styleActionButton(playBtn, true);
+        playBtn.setEnabled(isBaseInstalled(selectedRoot) && !busy);
+        playBtn.setOnClickListener(v -> launchGame());
+        footerRow.addView(playBtn);
+    }
+
+    private String buildInstalledChecklist(File root, String editionName) {
         boolean baseOk = isBaseInstalled(root);
         boolean sm0 = hasFileCI(root, "mods", "survivalmode", "database", "survivalmode.arz");
         boolean sm1 = hasFileCI(root, "survivalmode1", "database", "survivalmode1.arz");
@@ -450,55 +1148,24 @@ public final class OgdSetupActivity extends Activity {
 
         StringBuilder smDetail = new StringBuilder();
         if (sm0) smDetail.append("Base");
-        if (sm1) {
-            if (smDetail.length() > 0) smDetail.append(" + ");
-            smDetail.append("AoM");
-        }
-        if (sm2) {
-            if (smDetail.length() > 0) smDetail.append(" + ");
-            smDetail.append("FG");
-        }
-        if (sm3) {
-            if (smDetail.length() > 0) smDetail.append(" + ");
-            smDetail.append("FoA");
-        }
+        if (sm1) { if (smDetail.length() > 0) smDetail.append(" + "); smDetail.append("AoM"); }
+        if (sm2) { if (smDetail.length() > 0) smDetail.append(" + "); smDetail.append("FG"); }
+        if (sm3) { if (smDetail.length() > 0) smDetail.append(" + "); smDetail.append("FoA"); }
 
         StringBuilder sb = new StringBuilder();
-        sb.append(baseOk ? "[OK] " : "[Missing] ").append("Base Game + 32-bit Engine Binaries (v1.3 patched)\n");
-        if (crucibleOk) {
-            sb.append("[OK] Crucible DLC (").append(smDetail).append(")\n");
-        } else {
-            sb.append("[Optional] Crucible DLC (mods/survivalmode + survivalmode1\u20133)\n");
-        }
+        sb.append("Edition: ").append(editionName).append('\n');
+        sb.append(baseOk ? "[OK] " : "[Missing] ").append("Base Game + 32-bit Engine Binaries\n");
+        sb.append(crucibleOk
+                ? "[OK] Crucible DLC (" + smDetail + ")\n"
+                : "[Optional] Crucible DLC (mods/survivalmode + survivalmode1\u20133)\n");
         sb.append(gdx1Ok ? "[OK] " : "[Optional] ").append("Ashes of Malmouth (gdx1/)\n");
         sb.append(gdx2Ok ? "[OK] " : "[Optional] ").append("Forgotten Gods (gdx2/)\n");
         sb.append(gdx3Ok ? "[OK] " : "[Optional] ").append("Fangs of Asterkarn (gdx3/)");
-        checklistView.setText(sb.toString());
-
-        playBtn.setEnabled(baseOk && !importing);
-        if (exportSavesBtn != null) exportSavesBtn.setEnabled(!importing);
-        if (importSavesBtn != null) importSavesBtn.setEnabled(!importing);
-        if (selectDriverBtn != null) selectDriverBtn.setEnabled(!importing);
-        if (importDriverBtn != null) importDriverBtn.setEnabled(!importing);
-        if (driverValueView != null) {
-            driverValueView.setText("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
-        }
-        if (!importing && statusView.getText().length() == 0) {
-            statusView.setText(baseOk
-                    ? "Ready to play, or import a Steam/GOG folder or DLC directory to add expansions."
-                    : "Select your latest v1.3 Steam or GOG Grim Dawn folder (automatically copied and rebased into app storage).");
-        }
+        return sb.toString();
     }
 
-    private void openFolderPicker() {
-        if (importing) return;
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(intent, REQ_TREE);
-    }
-
-    private void openSaveTreePicker(int reqCode, boolean writeAccess) {
-        if (importing) return;
+    private void openTreePicker(int reqCode, boolean writeAccess) {
+        if (busy) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION;
         if (writeAccess) flags |= Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
@@ -506,39 +1173,453 @@ public final class OgdSetupActivity extends Activity {
         startActivityForResult(intent, reqCode);
     }
 
-    private void openDriverPicker() {
-        if (importing) return;
+    private void openDriverPicker(int reqCode) {
+        if (busy) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"});
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"
+        });
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(intent, REQ_IMPORT_DRIVER);
+        startActivityForResult(intent, reqCode);
     }
 
-    private void showDriverChooser() {
-        if (importing) return;
-        List<OgdDriverManager.DriverInfo> drivers = OgdDriverManager.listDrivers(this);
-        String selectedId = OgdDriverManager.getSelectedDriverId(this);
+    private void openCrashReportScreen() {
+        Intent cr = new Intent(this, OgdCrashReportActivity.class);
+        File root = wizardMode ? wizardTargetRoot() : selectedRoot;
+        if (root != null) cr.putExtra(EXTRA_GAME_ROOT, root.getAbsolutePath());
+        startActivity(cr);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (requestCode == REQ_WIZARD_PRIMARY_TREE) {
+            inspectFolderAsync(uri, false);
+        } else if (requestCode == REQ_WIZARD_EXTRA_DLC) {
+            inspectFolderAsync(uri, true);
+        } else if (requestCode == REQ_WIZARD_SAVE_RESTORE) {
+            inspectSaveFolderAsync(uri);
+        } else if (requestCode == REQ_WIZARD_DRIVER_ZIP) {
+            driverMode = DRIVER_IMPORT_ZIP;
+            queuedDriverZipUri = uri;
+            queuedDriverZipName = OgdDriverManager.queryDisplayName(this, uri);
+            renderUi();
+        } else if (requestCode == REQ_MANAGE_IMPORT_TREE) {
+            startImmediateFolderImport(uri);
+        } else if (requestCode == REQ_EXPORT_SAVES) {
+            startExportSaves(uri);
+        } else if (requestCode == REQ_IMPORT_SAVES) {
+            startImportSaves(uri);
+        } else if (requestCode == REQ_IMPORT_DRIVER_NOW) {
+            startImportDriverNow(uri);
+        }
+    }
+
+    private void inspectFolderAsync(Uri treeUri, boolean extraDlcOnly) {
+        busy = true;
+        renderUi();
+        executor.execute(() -> {
+            FolderInspection res = inspectTree(treeUri, selectedEdition, extraDlcOnly);
+            mainHandler.post(() -> {
+                busy = false;
+                if (extraDlcOnly) {
+                    if (res.valid) {
+                        extraDlcInspection = res;
+                    } else if (stepStatusView != null) {
+                        stepStatusView.setText("Extra DLC folder error: " + res.errorMessage);
+                        return;
+                    }
+                } else {
+                    primaryInspection = res;
+                }
+                renderUi();
+            });
+        });
+    }
+
+    private void inspectSaveFolderAsync(Uri treeUri) {
+        busy = true;
+        renderUi();
+        executor.execute(() -> {
+            ContentResolver cr = getContentResolver();
+            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            List<DocEntry> top = listChildren(cr, treeUri, rootDocId);
+            String srcDocId = rootDocId;
+            boolean hasTopSaveRoot = findChildCI(top, "main", true) != null
+                    || findChildCI(top, "user", true) != null;
+            if (!hasTopSaveRoot) {
+                DocEntry nested = findChildCI(top, "OpenGrimDawn-Saves", true);
+                if (nested == null) nested = findChildCI(top, "save", true);
+                if (nested != null) srcDocId = nested.id;
+            }
+            List<String[]> plan = new ArrayList<>();
+            collectFiles(cr, treeUri, srcDocId, "", plan);
+            mainHandler.post(() -> {
+                busy = false;
+                if (plan.isEmpty()) {
+                    renderUi();
+                    if (stepStatusView != null) {
+                        stepStatusView.setText("No save files found in selected backup folder.");
+                    }
+                    return;
+                }
+                queuedSaveTreeUri = treeUri;
+                queuedSavePlan = plan;
+                queuedSaveSummary = plan.size() + " save file(s) queued for restore";
+                renderUi();
+            });
+        });
+    }
+
+    private FolderInspection inspectTree(Uri treeUri, OgdEditionInstaller edition, boolean extraDlcOnly) {
+        FolderInspection info = new FolderInspection();
+        info.treeUri = treeUri;
+        ContentResolver cr = getContentResolver();
+        String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        List<DocEntry> top = listChildren(cr, treeUri, rootDocId);
+
+        if (findChildCI(top, "database", true) == null) {
+            for (DocEntry e : top) {
+                if (e.isDir && e.name.toLowerCase(Locale.ROOT).startsWith("grim dawn")) {
+                    List<DocEntry> nested = listChildren(cr, treeUri, e.id);
+                    if (findChildCI(nested, "database", true) != null) {
+                        top = nested;
+                        break;
+                    }
+                }
+            }
+        }
+
+        DocEntry dbDir = findChildCI(top, "database", true);
+        List<DocEntry> dbFiles = dbDir != null ? listChildren(cr, treeUri, dbDir.id) : new ArrayList<>();
+        info.hasBase = findChildCI(dbFiles, "database.arz", false) != null;
+
+        if (!info.hasBase) {
+            for (String g : new String[]{"gdx1", "gdx2", "gdx3",
+                    "survivalmode1", "survivalmode2", "survivalmode3"}) {
+                if (findChildCI(dbFiles, g + ".arz", false) != null) {
+                    info.standaloneDlc = g;
+                    break;
+                }
+            }
+            if (info.standaloneDlc == null && findChildCI(dbFiles, "survivalmode.arz", false) != null) {
+                info.standaloneDlc = "mods/survivalmode";
+            }
+        }
+
+        if (!info.hasBase && info.standaloneDlc == null) {
+            for (DocEntry e : top) {
+                String low = e.name.toLowerCase(Locale.ROOT);
+                if ((e.isDir && DLC_BUNDLE_SUBDIRS.contains(low)) || (!e.isDir && low.endsWith(".dlc"))) {
+                    info.dlcBundle = true;
+                    break;
+                }
+            }
+            if (!info.dlcBundle) {
+                DocEntry crucDir = findChildCI(top, "crucible", true);
+                if (crucDir != null) {
+                    List<DocEntry> nested = listChildren(cr, treeUri, crucDir.id);
+                    for (DocEntry e : nested) {
+                        String low = e.name.toLowerCase(Locale.ROOT);
+                        if ((e.isDir && DLC_BUNDLE_SUBDIRS.contains(low)) || (!e.isDir && low.endsWith(".dlc"))) {
+                            top = nested;
+                            info.dlcBundle = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!info.hasBase && info.standaloneDlc == null && !info.dlcBundle) {
+            info.errorMessage = "Selected folder does not contain Grim Dawn base files, Crucible/DLC bundle, or gdx1/2/3.";
+            return info;
+        }
+        if (!extraDlcOnly && !info.hasBase && !isBaseInstalled(wizardTargetRoot())) {
+            info.errorMessage = "Base game files (database/database.arz) not found. Select your root "
+                    + edition.displayName() + " Grim Dawn folder first.";
+            return info;
+        }
+
+        if (info.hasBase) {
+            String[] mods = edition.requiredModules();
+            info.peDocs = new DocEntry[mods.length];
+            for (int m = 0; m < mods.length; ++m) {
+                DocEntry pe = findChildCI(top, mods[m], false);
+                if (pe == null) {
+                    info.errorMessage = "Missing 32-bit PC binary '" + mods[m]
+                            + "'. Select the root Grim Dawn folder (not x64/).";
+                    return info;
+                }
+                info.peDocs[m] = pe;
+                if ("Engine.dll".equalsIgnoreCase(mods[m]) || "Game.dll".equalsIgnoreCase(mods[m])) {
+                    try {
+                        byte[] raw = readDocBytes(cr, treeUri, pe.id);
+                        String desc = OgdPeRebaser.describePeHeader(raw);
+                        String mismatch = edition.verifyModule(mods[m], raw);
+                        info.binaryDetails.add(mods[m] + ": " + desc + (mismatch == null ? " [OK]" : " [MISMATCH]"));
+                        if (mismatch != null) info.versionMismatches.add(mismatch);
+                    } catch (IOException ex) {
+                        info.binaryDetails.add(mods[m] + ": read failed");
+                    }
+                }
+            }
+        }
+
+        info.editionLabel = detectEdition(top, info.standaloneDlc, info.dlcBundle);
+        if (info.standaloneDlc != null) {
+            for (DocEntry e : top) {
+                if (e.isDir && (e.name.equalsIgnoreCase("database") || e.name.equalsIgnoreCase("resources"))) {
+                    collectFiles(cr, treeUri, e.id, info.standaloneDlc + "/" + e.name.toLowerCase(Locale.ROOT), info.copyPlan);
+                }
+            }
+        } else {
+            Set<String> allowed = info.hasBase ? GAME_SUBDIRS : DLC_BUNDLE_SUBDIRS;
+            for (DocEntry e : top) {
+                String low = e.name.toLowerCase(Locale.ROOT);
+                if (e.isDir && allowed.contains(low)) {
+                    collectFiles(cr, treeUri, e.id, low, info.copyPlan);
+                } else if (!e.isDir && low.endsWith(".dlc")) {
+                    info.copyPlan.add(new String[]{e.id, e.name, Long.toString(e.size)});
+                }
+            }
+        }
+
+        long bytes = 0;
+        for (String[] item : info.copyPlan) {
+            long sz = Long.parseLong(item[2]);
+            if (sz > 0) bytes += sz;
+            String p = item[1].toLowerCase(Locale.ROOT);
+            if (p.startsWith("gdx1/")) info.hasGdx1 = true;
+            else if (p.startsWith("gdx2/")) info.hasGdx2 = true;
+            else if (p.startsWith("gdx3/")) info.hasGdx3 = true;
+            else if (p.startsWith("mods/survivalmode") || p.startsWith("survivalmode1/")
+                    || p.startsWith("survivalmode2/") || p.startsWith("survivalmode3/")) {
+                info.hasCrucible = true;
+            }
+        }
+        info.totalBytes = bytes;
+        if (info.hasCrucible) info.crucibleDetail = "Detected";
+        info.valid = true;
+        return info;
+    }
+
+    private void executeWizardInstall() {
+        final File targetRoot = wizardTargetRoot();
+        if (targetRoot == null) return;
+        busy = true;
+        installFinished = false;
+        installSucceeded = false;
+        installProgressPermille = 0;
+        installStatusText = "Preparing installation...";
+        renderUi();
+
+        executor.execute(() -> {
+            try {
+                /* Phase 1: Vulkan driver */
+                updateInstallProgress(20, "Configuring Vulkan GPU driver...");
+                if (driverMode == DRIVER_SYSTEM) {
+                    OgdDriverManager.setSelectedDriverId(this, "");
+                } else if (driverMode == DRIVER_DOWNLOAD_TURNIP) {
+                    OgdDriverManager.downloadLatestTurnip(this, status ->
+                            updateInstallProgress(80, status));
+                } else if (driverMode == DRIVER_IMPORT_ZIP && queuedDriverZipUri != null) {
+                    updateInstallProgress(80, "Importing driver: " + queuedDriverZipName);
+                    OgdDriverManager.importZip(this, queuedDriverZipUri);
+                } else if (driverMode == DRIVER_EXISTING) {
+                    OgdDriverManager.setSelectedDriverId(this, existingDriverId);
+                }
+
+                /* Phase 2: Rebase 32-bit binaries + copy files */
+                List<FolderInspection> jobs = new ArrayList<>();
+                if (primaryInspection != null && primaryInspection.valid) jobs.add(primaryInspection);
+                if (extraDlcInspection != null && extraDlcInspection.valid) jobs.add(extraDlcInspection);
+
+                int totalFiles = 0;
+                for (FolderInspection job : jobs) totalFiles += job.copyPlan.size();
+                int doneFiles = 0;
+                byte[] buf = new byte[256 * 1024];
+
+                for (FolderInspection job : jobs) {
+                    if (job.hasBase && job.peDocs != null) {
+                        rebaseModules(getContentResolver(), job, selectedEdition, targetRoot, 150, 220);
+                    }
+                    int count = job.copyPlan.size();
+                    for (int i = 0; i < count; ++i) {
+                        String[] item = job.copyPlan.get(i);
+                        String docId = item[0];
+                        String relPath = item[1];
+                        long expectedSize = Long.parseLong(item[2]);
+                        File outFile = new File(targetRoot, relPath);
+                        doneFiles++;
+                        int pct = totalFiles > 0 ? (220 + (doneFiles * 700) / totalFiles) : 920;
+                        if (outFile.isFile() && expectedSize >= 0 && outFile.length() == expectedSize) {
+                            if (doneFiles % 25 == 0 || doneFiles == totalFiles) {
+                                updateInstallProgress(pct, String.format(Locale.ROOT,
+                                        "Checking existing files (%d/%d): %s", doneFiles, totalFiles, relPath));
+                            }
+                            continue;
+                        }
+                        updateInstallProgress(pct, String.format(Locale.ROOT,
+                                "Copying %d/%d: %s", doneFiles, totalFiles, relPath));
+                        copyDocFile(getContentResolver(), job.treeUri, docId, outFile, buf);
+                    }
+                }
+
+                /* Phase 3: Save restore */
+                if (queuedSaveTreeUri != null && !queuedSavePlan.isEmpty()) {
+                    File saveDir = new File(targetRoot, SAVE_REL_PATH);
+                    int st = queuedSavePlan.size();
+                    for (int i = 0; i < st; ++i) {
+                        String[] item = queuedSavePlan.get(i);
+                        String rel = item[1].startsWith("/") ? item[1].substring(1) : item[1];
+                        int pct = 920 + ((i + 1) * 60) / st;
+                        updateInstallProgress(pct, String.format(Locale.ROOT,
+                                "Restoring saves %d/%d: %s", i + 1, st, rel));
+                        copyDocFile(getContentResolver(), queuedSaveTreeUri, item[0], new File(saveDir, rel), buf);
+                    }
+                }
+
+                /* Phase 4: Persist config & paths */
+                updateInstallProgress(990, "Saving configuration...");
+                writePrecompileSetting(targetRoot, precompileShaders);
+                selectedRoot = targetRoot;
+                saveGameRoot(this, targetRoot);
+                saveEditionId(this, selectedEdition.id());
+
+                updateInstallProgress(1000, "Installation complete! Tap Play Grim Dawn to launch.");
+                mainHandler.post(() -> {
+                    busy = false;
+                    installFinished = true;
+                    installSucceeded = true;
+                    renderUi();
+                });
+            } catch (Exception ex) {
+                final String msg = "Install failed: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
+                mainHandler.post(() -> {
+                    busy = false;
+                    installFinished = true;
+                    installSucceeded = false;
+                    installStatusText = msg;
+                    renderUi();
+                });
+            }
+        });
+    }
+
+    private void rebaseModules(ContentResolver cr, FolderInspection job, OgdEditionInstaller edition,
+                               File destRoot, int startPct, int endPct) throws IOException {
+        String[] mods = edition.requiredModules();
+        int[] bases = edition.targetBases();
+        File rebasedDir = new File(destRoot, "rebased");
+        StringBuilder installInfo = new StringBuilder();
+        installInfo.append("edition=").append(edition.displayName()).append(" (").append(job.editionLabel).append(')');
+        for (int m = 0; m < mods.length; ++m) {
+            String modName = mods[m];
+            int pct = startPct + ((m + 1) * (endPct - startPct)) / mods.length;
+            updateInstallProgress(pct, String.format(Locale.ROOT,
+                    "[%s] Rebasing 32-bit binary %d/%d: %s", edition.displayName(), m + 1, mods.length, modName));
+            byte[] raw = readDocBytes(cr, job.treeUri, job.peDocs[m].id);
+            if ("Engine.dll".equalsIgnoreCase(modName) || "Game.dll".equalsIgnoreCase(modName)) {
+                installInfo.append(" | ").append(modName).append('=').append(OgdPeRebaser.describePeHeader(raw));
+            }
+            byte[] rebased = OgdPeRebaser.rebasePe32(raw, bases[m]);
+            writeBytesAtomic(new File(rebasedDir, modName), rebased);
+        }
+        writeBytesAtomic(new File(destRoot, "install_info.txt"),
+                (installInfo.toString() + "\n").getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void updateInstallProgress(int permille, String msg) {
+        installProgressPermille = Math.max(0, Math.min(1000, permille));
+        installStatusText = msg;
+        mainHandler.post(() -> {
+            if (wizardProgressBar != null) wizardProgressBar.setProgress(installProgressPermille);
+            if (wizardInstallStatusView != null) wizardInstallStatusView.setText(installStatusText);
+        });
+    }
+
+    private void startImmediateFolderImport(Uri treeUri) {
+        final File destRoot = selectedRoot;
+        if (destRoot == null) return;
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        OgdEditionInstaller ed = OgdEditionRegistry.byId(prefs.getString(PREF_EDITION, "gog"));
+        busy = true;
+        renderUi();
+        if (manageStatusView != null) manageStatusView.setText("Inspecting selected folder...");
+
+        executor.execute(() -> {
+            FolderInspection job = inspectTree(treeUri, ed, true);
+            if (!job.valid) {
+                finishManageTask(job.errorMessage);
+                return;
+            }
+            try {
+                if (job.hasBase && job.peDocs != null) {
+                    rebaseModules(getContentResolver(), job, ed, destRoot, 10, 20);
+                }
+                int total = job.copyPlan.size();
+                int copied = 0, skipped = 0;
+                byte[] buf = new byte[256 * 1024];
+                for (int i = 0; i < total; ++i) {
+                    String[] item = job.copyPlan.get(i);
+                    long expectedSize = Long.parseLong(item[2]);
+                    File outFile = new File(destRoot, item[1]);
+                    if (outFile.isFile() && expectedSize >= 0 && outFile.length() == expectedSize) {
+                        skipped++;
+                        continue;
+                    }
+                    final int idx = i + 1;
+                    mainHandler.post(() -> {
+                        if (manageStatusView != null) {
+                            manageStatusView.setText(String.format(Locale.ROOT,
+                                    "[%s] Copying %d/%d: %s", job.editionLabel, idx, total, item[1]));
+                        }
+                    });
+                    copyDocFile(getContentResolver(), treeUri, item[0], outFile, buf);
+                    copied++;
+                }
+                finishManageTask(String.format(Locale.ROOT,
+                        "[%s] Import complete (%d copied, %d unchanged).", job.editionLabel, copied, skipped));
+            } catch (IOException ex) {
+                finishManageTask("Import failed: " + ex.getMessage());
+            }
+        });
+    }
+
+    private void showExistingDriverPicker(List<OgdDriverManager.DriverInfo> drivers, boolean inWizard) {
+        if (busy) return;
+        String selectedId = inWizard ? existingDriverId : OgdDriverManager.getSelectedDriverId(this);
         String[] labels = new String[drivers.size() + 1];
         labels[0] = (selectedId.isEmpty() ? "[Active] " : "") + "System Default (Qualcomm / Device Vulkan)";
         for (int i = 0; i < drivers.size(); i++) {
             OgdDriverManager.DriverInfo d = drivers.get(i);
-            boolean active = d.id.equals(selectedId);
-            labels[i + 1] = (active ? "[Active] " : "") + d.displayName();
+            labels[i + 1] = (d.id.equals(selectedId) ? "[Active] " : "") + d.displayName();
         }
         AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setTitle("Select Vulkan Driver")
                 .setItems(labels, (dlg, which) -> {
                     if (which == 0) {
-                        OgdDriverManager.setSelectedDriverId(this, "");
-                        statusView.setText("Vulkan driver set to System Default.");
+                        if (inWizard) {
+                            driverMode = DRIVER_SYSTEM;
+                            existingDriverId = "";
+                        } else {
+                            OgdDriverManager.setSelectedDriverId(this, "");
+                        }
                     } else if (which - 1 < drivers.size()) {
                         OgdDriverManager.DriverInfo d = drivers.get(which - 1);
-                        OgdDriverManager.setSelectedDriverId(this, d.id);
-                        statusView.setText("Vulkan driver set to: " + d.displayName());
+                        if (inWizard) {
+                            driverMode = DRIVER_EXISTING;
+                            existingDriverId = d.id;
+                        } else {
+                            OgdDriverManager.setSelectedDriverId(this, d.id);
+                        }
                     }
-                    refreshStatus();
+                    renderUi();
                 })
                 .setNegativeButton("Close", null);
         if (!drivers.isEmpty()) {
@@ -549,62 +1630,298 @@ public final class OgdSetupActivity extends Activity {
 
     private void showDeleteDriverChooser(List<OgdDriverManager.DriverInfo> drivers) {
         String[] labels = new String[drivers.size()];
-        for (int i = 0; i < drivers.size(); i++) {
-            labels[i] = drivers.get(i).displayName();
-        }
+        for (int i = 0; i < drivers.size(); i++) labels[i] = drivers.get(i).displayName();
         OgdDialogs.show(new AlertDialog.Builder(this)
                 .setTitle("Delete Imported Driver")
                 .setItems(labels, (dlg, which) -> {
                     if (which >= 0 && which < drivers.size()) {
                         OgdDriverManager.DriverInfo d = drivers.get(which);
                         OgdDriverManager.deleteDriver(this, d.id);
-                        statusView.setText("Deleted driver: " + d.displayName());
-                        refreshStatus();
+                        if (d.id.equals(existingDriverId)) {
+                            existingDriverId = "";
+                            driverMode = DRIVER_SYSTEM;
+                        }
+                        renderUi();
                     }
                 })
                 .setNegativeButton("Cancel", null), null);
     }
 
-    private void startImportDriver(Uri zipUri) {
-        beginTransfer("Importing Vulkan driver (.zip)...");
+    private void downloadTurnipNow() {
+        busy = true;
+        renderUi();
+        if (manageStatusView != null) manageStatusView.setText("Checking GitHub for latest Turnip...");
         executor.execute(() -> {
             try {
-                OgdDriverManager.DriverInfo info = OgdDriverManager.importZip(this, zipUri);
-                finishImport(true, "Imported & selected driver: " + info.displayName());
-            } catch (Exception e) {
-                finishImport(false, "Driver import failed: " + e.getMessage());
+                OgdDriverManager.DriverInfo info = OgdDriverManager.downloadLatestTurnip(this, status ->
+                        mainHandler.post(() -> { if (manageStatusView != null) manageStatusView.setText(status); }));
+                finishManageTask("Downloaded & selected driver: " + info.displayName());
+            } catch (Exception ex) {
+                finishManageTask("Turnip download failed: " + ex.getMessage());
             }
         });
     }
 
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-        if (requestCode == REQ_TREE) {
-            startImport(uri);
-        } else if (requestCode == REQ_EXPORT_SAVES) {
-            startExportSaves(uri);
-        } else if (requestCode == REQ_IMPORT_SAVES) {
-            startImportSaves(uri);
-        } else if (requestCode == REQ_IMPORT_DRIVER) {
-            startImportDriver(uri);
+    private void startImportDriverNow(Uri zipUri) {
+        busy = true;
+        renderUi();
+        if (manageStatusView != null) manageStatusView.setText("Importing Vulkan driver (.zip)...");
+        executor.execute(() -> {
+            try {
+                OgdDriverManager.DriverInfo info = OgdDriverManager.importZip(this, zipUri);
+                finishManageTask("Imported & selected driver: " + info.displayName());
+            } catch (Exception ex) {
+                finishManageTask("Driver import failed: " + ex.getMessage());
+            }
+        });
+    }
+
+    private void startExportSaves(Uri treeUri) {
+        if (selectedRoot == null) return;
+        File saveDir = new File(selectedRoot, SAVE_REL_PATH);
+        List<File> files = new ArrayList<>();
+        List<String> relPaths = new ArrayList<>();
+        if (saveDir.isDirectory()) collectLocalFiles(saveDir, "", files, relPaths);
+        if (files.isEmpty()) {
+            if (manageStatusView != null) manageStatusView.setText("No character saves found in current install.");
+            return;
+        }
+        busy = true;
+        renderUi();
+        if (manageStatusView != null) manageStatusView.setText("Exporting saves to OpenGrimDawn-Saves/...");
+        executor.execute(() -> {
+            ContentResolver cr = getContentResolver();
+            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            try {
+                String backupRootId = ensureDocSubdir(cr, treeUri, rootDocId, "OpenGrimDawn-Saves");
+                byte[] buf = new byte[128 * 1024];
+                int total = files.size();
+                for (int i = 0; i < total; ++i) {
+                    File src = files.get(i);
+                    String rel = relPaths.get(i);
+                    final int idx = i + 1;
+                    mainHandler.post(() -> {
+                        if (manageStatusView != null) {
+                            manageStatusView.setText(String.format(Locale.ROOT,
+                                    "[Saves] Exporting %d/%d: %s", idx, total, rel));
+                        }
+                    });
+                    String[] parts = rel.split("/");
+                    String curDirId = backupRootId;
+                    for (int p = 0; p < parts.length - 1; ++p) {
+                        curDirId = ensureDocSubdir(cr, treeUri, curDirId, parts[p]);
+                    }
+                    String fileName = parts[parts.length - 1];
+                    DocEntry old = findChildCI(listChildren(cr, treeUri, curDirId), fileName, false);
+                    if (old != null) {
+                        DocumentsContract.deleteDocument(cr,
+                                DocumentsContract.buildDocumentUriUsingTree(treeUri, old.id));
+                    }
+                    Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, curDirId);
+                    Uri docUri = DocumentsContract.createDocument(cr, parentUri, "application/octet-stream", fileName);
+                    if (docUri == null) throw new IOException("Cannot create " + rel);
+                    try (InputStream in = new FileInputStream(src);
+                         OutputStream out = cr.openOutputStream(docUri, "wt")) {
+                        if (out == null) throw new IOException("Cannot open output stream for " + rel);
+                        int n;
+                        while ((n = in.read(buf)) >= 0) {
+                            if (n > 0) out.write(buf, 0, n);
+                        }
+                    }
+                }
+                finishManageTask(String.format(Locale.ROOT, "[Saves] Exported %d file(s) to OpenGrimDawn-Saves/.", total));
+            } catch (Exception ex) {
+                finishManageTask("Save export failed: " + ex.getMessage());
+            }
+        });
+    }
+
+    private void startImportSaves(Uri treeUri) {
+        if (selectedRoot == null) return;
+        File saveDir = new File(selectedRoot, SAVE_REL_PATH);
+        busy = true;
+        renderUi();
+        if (manageStatusView != null) manageStatusView.setText("Inspecting backup save folder...");
+        executor.execute(() -> {
+            ContentResolver cr = getContentResolver();
+            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            List<DocEntry> top = listChildren(cr, treeUri, rootDocId);
+            String srcDocId = rootDocId;
+            boolean hasTopSaveRoot = findChildCI(top, "main", true) != null
+                    || findChildCI(top, "user", true) != null;
+            if (!hasTopSaveRoot) {
+                DocEntry nested = findChildCI(top, "OpenGrimDawn-Saves", true);
+                if (nested == null) nested = findChildCI(top, "save", true);
+                if (nested != null) srcDocId = nested.id;
+            }
+            List<String[]> plan = new ArrayList<>();
+            collectFiles(cr, treeUri, srcDocId, "", plan);
+            if (plan.isEmpty()) {
+                finishManageTask("No save files found in selected backup folder.");
+                return;
+            }
+            byte[] buf = new byte[128 * 1024];
+            int total = plan.size();
+            try {
+                for (int i = 0; i < total; ++i) {
+                    String[] item = plan.get(i);
+                    String rel = item[1].startsWith("/") ? item[1].substring(1) : item[1];
+                    final int idx = i + 1;
+                    mainHandler.post(() -> {
+                        if (manageStatusView != null) {
+                            manageStatusView.setText(String.format(Locale.ROOT,
+                                    "[Saves] Restoring %d/%d: %s", idx, total, rel));
+                        }
+                    });
+                    copyDocFile(cr, treeUri, item[0], new File(saveDir, rel), buf);
+                }
+                finishManageTask(String.format(Locale.ROOT, "[Saves] Restored %d file(s) to current install.", total));
+            } catch (IOException ex) {
+                finishManageTask("Save restore failed: " + ex.getMessage());
+            }
+        });
+    }
+
+    private void finishManageTask(String message) {
+        mainHandler.post(() -> {
+            busy = false;
+            renderUi();
+            if (manageStatusView != null) manageStatusView.setText(message);
+        });
+    }
+
+    private static boolean readPrecompileSetting(File root) {
+        if (root == null) return true;
+        File ini = new File(root, "scaling.ini");
+        if (!ini.isFile()) return true;
+        try {
+            String raw = readTextFile(ini);
+            for (String line : raw.split("\n")) {
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String k = line.substring(0, eq).trim();
+                String v = line.substring(eq + 1).trim();
+                if ("precompile_shaders".equalsIgnoreCase(k)) {
+                    return !("0".equals(v) || "false".equalsIgnoreCase(v) || "off".equalsIgnoreCase(v));
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return true;
+    }
+
+    private static void writePrecompileSetting(File root, boolean enabled) throws IOException {
+        if (root == null) return;
+        if (!root.exists()) root.mkdirs();
+        File ini = new File(root, "scaling.ini");
+        List<String> outLines = new ArrayList<>();
+        boolean updated = false;
+        if (ini.isFile()) {
+            String raw = readTextFile(ini);
+            for (String line : raw.split("\r?\n")) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty()) continue;
+                int eq = line.indexOf('=');
+                if (eq > 0 && "precompile_shaders".equalsIgnoreCase(line.substring(0, eq).trim())) {
+                    outLines.add("precompile_shaders = " + (enabled ? "1" : "0"));
+                    updated = true;
+                } else {
+                    outLines.add(line);
+                }
+            }
+        }
+        if (!updated) {
+            outLines.add("precompile_shaders = " + (enabled ? "1" : "0"));
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String l : outLines) sb.append(l).append('\n');
+        writeBytesAtomic(ini, sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String readTextFile(File f) throws IOException {
+        try (FileInputStream in = new FileInputStream(f);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] b = new byte[4096];
+            int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
         }
     }
 
-    private static final class DocEntry {
-        final String id;
-        final String name;
-        final boolean isDir;
-        final long size;
+    private TextView makeInfoCard(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(12.5f);
+        tv.setTextColor(0xffece5d3);
+        int pad = OgdDialogs.dp(this, 10);
+        tv.setPadding(pad, pad, pad, pad);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xff161e20);
+        bg.setStroke(Math.max(1, OgdDialogs.dp(this, 1f)), 0xff463f32);
+        bg.setCornerRadius(OgdDialogs.dp(this, 4f));
+        tv.setBackground(bg);
+        return tv;
+    }
 
-        DocEntry(String id, String name, boolean isDir, long size) {
-            this.id = id;
-            this.name = name;
-            this.isDir = isDir;
-            this.size = size;
-        }
+    private TextView makeStatusText() {
+        TextView tv = new TextView(this);
+        tv.setTextSize(13);
+        tv.setTextColor(0xffd7bd7b);
+        tv.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = OgdDialogs.dp(this, 10);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private ProgressBar createThemedProgressBar() {
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        GradientDrawable track = new GradientDrawable();
+        track.setColor(0xff1e2729);
+        track.setStroke(1, 0xff635a44);
+        track.setCornerRadius(OgdDialogs.dp(this, 4f));
+
+        GradientDrawable fill = new GradientDrawable();
+        fill.setColor(0xffd7bd7b);
+        fill.setCornerRadius(OgdDialogs.dp(this, 4f));
+        ClipDrawable clip = new ClipDrawable(fill, Gravity.LEFT, ClipDrawable.HORIZONTAL);
+
+        LayerDrawable layer = new LayerDrawable(new android.graphics.drawable.Drawable[]{track, clip});
+        layer.setId(0, android.R.id.background);
+        layer.setId(1, android.R.id.progress);
+        bar.setProgressDrawable(layer);
+        return bar;
+    }
+
+    private void styleEditionCardButton(Button btn, boolean enabled) {
+        int r = OgdDialogs.dp(this, 6f);
+        GradientDrawable normal = new GradientDrawable();
+        normal.setColor(enabled ? 0xff2b2214 : 0xff15191a);
+        normal.setStroke(Math.max(1, OgdDialogs.dp(this, enabled ? 1.5f : 1f)),
+                enabled ? 0xffd7bd7b : 0xff3b3a34);
+        normal.setCornerRadius(r);
+
+        GradientDrawable focused = new GradientDrawable();
+        focused.setColor(enabled ? 0xff46361c : 0xff15191a);
+        focused.setStroke(Math.max(2, OgdDialogs.dp(this, 2f)), 0xffffe09a);
+        focused.setCornerRadius(r);
+
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[]{android.R.attr.state_focused}, focused);
+        bg.addState(new int[]{android.R.attr.state_pressed}, focused);
+        bg.addState(new int[]{}, normal);
+
+        btn.setBackground(bg);
+        btn.setTextColor(enabled ? 0xfffff0cc : 0xff67645c);
+        btn.setTextSize(15);
+        btn.setFocusable(enabled);
+        btn.setFocusableInTouchMode(false);
+    }
+
+    private void addSpacer(LinearLayout row) {
+        View spacer = new View(this);
+        row.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
     }
 
     private List<DocEntry> listChildren(ContentResolver cr, Uri treeUri, String parentDocId) {
@@ -639,205 +1956,6 @@ public final class OgdSetupActivity extends Activity {
         return null;
     }
 
-    private void beginTransfer(String message) {
-        importing = true;
-        updateStorageButtons();
-        importBtn.setEnabled(false);
-        playBtn.setEnabled(false);
-        if (exportSavesBtn != null) exportSavesBtn.setEnabled(false);
-        if (importSavesBtn != null) importSavesBtn.setEnabled(false);
-        statusView.setText(message);
-    }
-
-    private void startImport(Uri treeUri) {
-        File destRoot = selectedRoot;
-        if (destRoot == null) return;
-        saveGameRoot(this, destRoot);
-        beginTransfer("Inspecting selected folder...");
-
-        executor.execute(() -> {
-            ContentResolver cr = getContentResolver();
-            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
-            List<DocEntry> top = listChildren(cr, treeUri, rootDocId);
-
-            // Descend one level if the user selected a parent folder containing "Grim Dawn".
-            if (findChildCI(top, "database", true) == null) {
-                for (DocEntry e : top) {
-                    if (e.isDir && e.name.toLowerCase(Locale.ROOT).startsWith("grim dawn")) {
-                        List<DocEntry> nested = listChildren(cr, treeUri, e.id);
-                        if (findChildCI(nested, "database", true) != null) {
-                            top = nested;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            DocEntry dbDir = findChildCI(top, "database", true);
-            List<DocEntry> dbFiles = dbDir != null ? listChildren(cr, treeUri, dbDir.id) : new ArrayList<>();
-            boolean hasBase = findChildCI(dbFiles, "database.arz", false) != null;
-            String standaloneDlc = null;
-            if (!hasBase) {
-                for (String g : new String[]{"gdx1", "gdx2", "gdx3",
-                        "survivalmode1", "survivalmode2", "survivalmode3"}) {
-                    if (findChildCI(dbFiles, g + ".arz", false) != null) {
-                        standaloneDlc = g;
-                        break;
-                    }
-                }
-                if (standaloneDlc == null && findChildCI(dbFiles, "survivalmode.arz", false) != null) {
-                    standaloneDlc = "mods/survivalmode";
-                }
-            }
-
-            boolean dlcBundle = false;
-            if (!hasBase && standaloneDlc == null) {
-                for (DocEntry e : top) {
-                    String low = e.name.toLowerCase(Locale.ROOT);
-                    if ((e.isDir && DLC_BUNDLE_SUBDIRS.contains(low)) || (!e.isDir && low.endsWith(".dlc"))) {
-                        dlcBundle = true;
-                        break;
-                    }
-                }
-                if (!dlcBundle) {
-                    DocEntry crucDir = findChildCI(top, "crucible", true);
-                    if (crucDir != null) {
-                        List<DocEntry> nested = listChildren(cr, treeUri, crucDir.id);
-                        for (DocEntry e : nested) {
-                            String low = e.name.toLowerCase(Locale.ROOT);
-                            if ((e.isDir && DLC_BUNDLE_SUBDIRS.contains(low)) || (!e.isDir && low.endsWith(".dlc"))) {
-                                top = nested;
-                                dlcBundle = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (!hasBase && standaloneDlc == null && !dlcBundle) {
-                finishImport(false, "Selected folder does not contain Grim Dawn base files, Crucible/DLC bundle, or gdx1/2/3.");
-                return;
-            }
-
-            DocEntry[] peDocs = null;
-            if (hasBase) {
-                peDocs = new DocEntry[OgdPeRebaser.REQUIRED_MODULES.length];
-                for (int m = 0; m < OgdPeRebaser.REQUIRED_MODULES.length; ++m) {
-                    String modName = OgdPeRebaser.REQUIRED_MODULES[m];
-                    DocEntry pe = findChildCI(top, modName, false);
-                    if (pe == null) {
-                        finishImport(false, "Missing 32-bit PC binary '" + modName
-                                + "'. Select the root v1.3 Grim Dawn folder (not x64/).");
-                        return;
-                    }
-                    peDocs[m] = pe;
-                }
-            }
-
-            String edition = detectEdition(top, standaloneDlc, dlcBundle);
-            List<String[]> copyPlan = new ArrayList<>(); // {docId, relPath, sizeStr}
-            if (standaloneDlc != null) {
-                for (DocEntry e : top) {
-                    if (e.isDir && (e.name.equalsIgnoreCase("database") || e.name.equalsIgnoreCase("resources"))) {
-                        collectFiles(cr, treeUri, e.id, standaloneDlc + "/" + e.name.toLowerCase(Locale.ROOT), copyPlan);
-                    }
-                }
-            } else {
-                Set<String> allowed = hasBase ? GAME_SUBDIRS : DLC_BUNDLE_SUBDIRS;
-                for (DocEntry e : top) {
-                    String low = e.name.toLowerCase(Locale.ROOT);
-                    if (e.isDir && allowed.contains(low)) {
-                        collectFiles(cr, treeUri, e.id, low, copyPlan);
-                    } else if (!e.isDir && low.endsWith(".dlc")) {
-                        copyPlan.add(new String[]{e.id, e.name, Long.toString(e.size)});
-                    }
-                }
-            }
-
-            StringBuilder installInfo = new StringBuilder();
-            installInfo.append("edition=").append(edition);
-            List<String> versionMismatches = new ArrayList<>();
-            if (peDocs != null) {
-                File rebasedDir = new File(destRoot, "rebased");
-                for (int m = 0; m < peDocs.length; ++m) {
-                    String modName = OgdPeRebaser.REQUIRED_MODULES[m];
-                    int targetBase = OgdPeRebaser.TARGET_BASES[m];
-                    final int idx = m + 1;
-                    final int modTotal = peDocs.length;
-                    mainHandler.post(() -> statusView.setText(
-                            String.format(Locale.ROOT, "[%s] Rebasing 32-bit binary %d/%d: %s",
-                                    edition, idx, modTotal, modName)));
-                    try {
-                        byte[] raw = readDocBytes(cr, treeUri, peDocs[m].id);
-                        if ("Engine.dll".equalsIgnoreCase(modName) || "Game.dll".equalsIgnoreCase(modName)) {
-                            installInfo.append(" | ").append(modName).append('=')
-                                    .append(OgdPeRebaser.describePeHeader(raw));
-                        }
-                        String mismatch = OgdPeRebaser.verifyV13Module(modName, raw);
-                        if (mismatch != null) versionMismatches.add(mismatch);
-                        byte[] rebased = OgdPeRebaser.rebasePe32(raw, targetBase);
-                        writeBytesAtomic(new File(rebasedDir, modName), rebased);
-                    } catch (IOException ex) {
-                        finishImport(false, "Failed to rebase " + modName + ": " + ex.getMessage());
-                        return;
-                    }
-                }
-                try {
-                    writeBytesAtomic(new File(destRoot, "install_info.txt"),
-                            (installInfo.toString() + "\n").getBytes("UTF-8"));
-                } catch (IOException ignored) {
-                }
-            }
-
-            int total = copyPlan.size();
-            int copied = 0;
-            int skipped = 0;
-            byte[] buf = new byte[256 * 1024];
-            for (int i = 0; i < total; ++i) {
-                String[] item = copyPlan.get(i);
-                String docId = item[0];
-                String relPath = item[1];
-                long expectedSize = Long.parseLong(item[2]);
-                File outFile = new File(destRoot, relPath);
-                if (outFile.isFile() && expectedSize >= 0 && outFile.length() == expectedSize) {
-                    skipped++;
-                    continue;
-                }
-                final int idx = i + 1;
-                mainHandler.post(() -> statusView.setText(
-                        String.format(Locale.ROOT, "[%s] Copying %d/%d: %s", edition, idx, total, relPath)));
-                try {
-                    copyDocFile(cr, treeUri, docId, outFile, buf);
-                    copied++;
-                } catch (IOException ex) {
-                    finishImport(false, "Copy failed on " + relPath + ": " + ex.getMessage());
-                    return;
-                }
-            }
-            if (!versionMismatches.isEmpty()) {
-                StringBuilder warn = new StringBuilder();
-                warn.append("Files imported, but the 32-bit binaries do not match Grim Dawn v1.3.1.1 (GOG 2026-11-13) and will likely crash on Play:\n\n");
-                for (String m : versionMismatches) {
-                    warn.append("• ").append(m).append('\n');
-                }
-                warn.append("\nDetected source: ").append(edition)
-                        .append("\nExpected: GOG v1.3.1.1 (2026-11-13) 32-bit root binaries.");
-                String warnText = warn.toString();
-                finishImport(true, String.format(Locale.ROOT,
-                        "[%s] WARNING: Binary version mismatch (%d copied). See popup.", edition, copied));
-                mainHandler.post(() -> new AlertDialog.Builder(OgdSetupActivity.this)
-                        .setTitle("Incompatible Grim Dawn Version")
-                        .setMessage(warnText)
-                        .setPositiveButton("OK", null)
-                        .show());
-            } else {
-                finishImport(true, String.format(Locale.ROOT,
-                        "[%s] Import complete (%d copied, %d unchanged).", edition, copied, skipped));
-            }
-        });
-    }
-
     private static void collectLocalFiles(File dir, String relPrefix, List<File> filesOut, List<String> relOut) {
         File[] children = dir.listFiles();
         if (children == null) return;
@@ -864,126 +1982,6 @@ public final class OgdSetupActivity extends Activity {
             throw new IOException("Cannot create folder " + name + ": " + e.getMessage());
         }
         throw new IOException("Cannot create folder " + name);
-    }
-
-    private void startExportSaves(Uri treeUri) {
-        if (selectedRoot == null) return;
-        File saveDir = new File(selectedRoot, SAVE_REL_PATH);
-        List<File> files = new ArrayList<>();
-        List<String> relPaths = new ArrayList<>();
-        if (saveDir.isDirectory()) {
-            collectLocalFiles(saveDir, "", files, relPaths);
-        }
-        if (files.isEmpty()) {
-            statusView.setText("No character saves found in current install.");
-            return;
-        }
-        beginTransfer("Exporting saves to OpenGrimDawn-Saves/...");
-        executor.execute(() -> {
-            ContentResolver cr = getContentResolver();
-            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
-            String backupRootId;
-            try {
-                backupRootId = ensureDocSubdir(cr, treeUri, rootDocId, "OpenGrimDawn-Saves");
-            } catch (IOException ex) {
-                finishImport(false, ex.getMessage());
-                return;
-            }
-            byte[] buf = new byte[128 * 1024];
-            int total = files.size();
-            for (int i = 0; i < total; ++i) {
-                File src = files.get(i);
-                String rel = relPaths.get(i);
-                final int idx = i + 1;
-                mainHandler.post(() -> statusView.setText(
-                        String.format(Locale.ROOT, "[Saves] Exporting %d/%d: %s", idx, total, rel)));
-                try {
-                    String[] parts = rel.split("/");
-                    String curDirId = backupRootId;
-                    for (int p = 0; p < parts.length - 1; ++p) {
-                        curDirId = ensureDocSubdir(cr, treeUri, curDirId, parts[p]);
-                    }
-                    String fileName = parts[parts.length - 1];
-                    DocEntry old = findChildCI(listChildren(cr, treeUri, curDirId), fileName, false);
-                    if (old != null) {
-                        DocumentsContract.deleteDocument(cr,
-                                DocumentsContract.buildDocumentUriUsingTree(treeUri, old.id));
-                    }
-                    Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, curDirId);
-                    Uri docUri = DocumentsContract.createDocument(
-                            cr, parentUri, "application/octet-stream", fileName);
-                    if (docUri == null) throw new IOException("Cannot create " + rel);
-                    try (InputStream in = new FileInputStream(src);
-                         OutputStream out = cr.openOutputStream(docUri, "wt")) {
-                        if (out == null) throw new IOException("Cannot open output stream for " + rel);
-                        int n;
-                        while ((n = in.read(buf)) >= 0) {
-                            if (n > 0) out.write(buf, 0, n);
-                        }
-                    }
-                } catch (Exception ex) {
-                    finishImport(false, "Save export failed on " + rel + ": " + ex.getMessage());
-                    return;
-                }
-            }
-            finishImport(true, String.format(Locale.ROOT,
-                    "[Saves] Exported %d file(s) to OpenGrimDawn-Saves/.", total));
-        });
-    }
-
-    private void startImportSaves(Uri treeUri) {
-        if (selectedRoot == null) return;
-        File saveDir = new File(selectedRoot, SAVE_REL_PATH);
-        beginTransfer("Inspecting backup save folder...");
-        executor.execute(() -> {
-            ContentResolver cr = getContentResolver();
-            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
-            List<DocEntry> top = listChildren(cr, treeUri, rootDocId);
-            String srcDocId = rootDocId;
-            boolean hasTopSaveRoot = findChildCI(top, "main", true) != null
-                    || findChildCI(top, "user", true) != null;
-            if (!hasTopSaveRoot) {
-                DocEntry nested = findChildCI(top, "OpenGrimDawn-Saves", true);
-                if (nested == null) nested = findChildCI(top, "save", true);
-                if (nested != null) srcDocId = nested.id;
-            }
-            List<String[]> plan = new ArrayList<>();
-            collectFiles(cr, treeUri, srcDocId, "", plan);
-            if (plan.isEmpty()) {
-                finishImport(false, "No save files found in selected backup folder.");
-                return;
-            }
-            byte[] buf = new byte[128 * 1024];
-            int total = plan.size();
-            for (int i = 0; i < total; ++i) {
-                String[] item = plan.get(i);
-                String docId = item[0];
-                String rel = item[1].startsWith("/") ? item[1].substring(1) : item[1];
-                File outFile = new File(saveDir, rel);
-                final int idx = i + 1;
-                mainHandler.post(() -> statusView.setText(
-                        String.format(Locale.ROOT, "[Saves] Restoring %d/%d: %s", idx, total, rel)));
-                try {
-                    copyDocFile(cr, treeUri, docId, outFile, buf);
-                } catch (IOException ex) {
-                    finishImport(false, "Save restore failed on " + rel + ": " + ex.getMessage());
-                    return;
-                }
-            }
-            finishImport(true, String.format(Locale.ROOT,
-                    "[Saves] Restored %d file(s) to current install.", total));
-        });
-    }
-
-    private void finishImport(boolean ok, String message) {
-        mainHandler.post(() -> {
-            importing = false;
-            importBtn.setEnabled(true);
-            if (exportSavesBtn != null) exportSavesBtn.setEnabled(true);
-            if (importSavesBtn != null) importSavesBtn.setEnabled(true);
-            statusView.setText(message);
-            refreshStatus();
-        });
     }
 
     private static String detectEdition(List<DocEntry> top, String standaloneDlc, boolean dlcBundle) {
