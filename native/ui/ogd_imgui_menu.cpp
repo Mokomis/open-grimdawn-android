@@ -88,6 +88,7 @@ struct MenuSettings {
     float rolloff_scale = 1.0f;
     int sound_profile = 1;  /* 0=original, 1=handheld, 2=headphones, 3=night */
     int precompile_shaders = 1; /* 0=manual, 1=auto on startup & driver switch */
+    int safe_vulkan = 0;    /* 0=auto-tuned, 1=conservative Vulkan fallbacks */
 };
 
 struct Telemetry {
@@ -237,6 +238,8 @@ void load_settings_from_ini() {
                 if (cfg.sound_profile > 3) cfg.sound_profile = 3;
             } else if (!strcasecmp(k, "precompile_shaders")) {
                 cfg.precompile_shaders = (!strcasecmp(v, "0") || !strcasecmp(v, "false") || !strcasecmp(v, "off")) ? 0 : 1;
+            } else if (!strcasecmp(k, "safe_vulkan")) {
+                cfg.safe_vulkan = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
             }
         }
         fclose(f);
@@ -280,6 +283,7 @@ void save_settings_to_ini() {
         fprintf(f, "audio_rolloff = %.2f\n", g_cfg.rolloff_scale);
         fprintf(f, "sound_profile = %d\n", g_cfg.sound_profile);
         fprintf(f, "precompile_shaders = %d\n", g_cfg.precompile_shaders ? 1 : 0);
+        fprintf(f, "safe_vulkan = %d\n", g_cfg.safe_vulkan ? 1 : 0);
         fclose(f);
         if (f) rename(tmp, path);
     }

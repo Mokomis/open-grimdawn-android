@@ -921,8 +921,54 @@ __attribute__((visibility("hidden"))) void ogd_scaling_init_defaults_for_gpu(con
     if (root && *root) snprintf(path, sizeof(path), "%s/scaling.ini", root);
     else snprintf(path, sizeof(path), "scaling.ini");
 
-    struct stat st;
-    if (stat(path, &st) == 0) return;
+    char preserved[4096];
+    size_t preserved_len = 0;
+    preserved[0] = '\0';
+
+    FILE *rf = fopen(path, "r");
+    if (rf) {
+        static const char *const kPresetKeys[] = {
+            "upscaler", "3d_scale", "dynamic_res", "oled_mode",
+            "af_mode", "cas_sharpness", "shadow_2x", "fps_cap",
+            "camera_smooth", "present_mode", "force_sw_bc", "sw_bc_half_res"
+        };
+        char line[256];
+        while (fgets(line, sizeof(line), rf)) {
+            char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == '#' || *p == ';' || *p == '\n' || *p == '\r' || !*p) continue;
+            char *eq = strchr(p, '=');
+            if (!eq) continue;
+            *eq = '\0';
+            char *k = p;
+            char *kend = eq;
+            while (kend > k && (kend[-1] == ' ' || kend[-1] == '\t')) *--kend = '\0';
+            if (!*k) continue;
+            if (!strcasecmp(k, "upscaler") || !strcasecmp(k, "sw_bc_half_res")) {
+                fclose(rf);
+                return;
+            }
+            int is_preset_key = 0;
+            for (size_t i = 0; i < sizeof(kPresetKeys) / sizeof(kPresetKeys[0]); i++) {
+                if (!strcasecmp(k, kPresetKeys[i])) {
+                    is_preset_key = 1;
+                    break;
+                }
+            }
+            if (is_preset_key) continue;
+            char *v = eq + 1;
+            while (*v == ' ' || *v == '\t') v++;
+            char *vend = v + strlen(v);
+            while (vend > v && (vend[-1] == ' ' || vend[-1] == '\t' || vend[-1] == '\n' || vend[-1] == '\r'))
+                *--vend = '\0';
+            int n = snprintf(preserved + preserved_len, sizeof(preserved) - preserved_len,
+                             "%s = %s\n", k, v);
+            if (n > 0 && (size_t)n < sizeof(preserved) - preserved_len) {
+                preserved_len += (size_t)n;
+            }
+        }
+        fclose(rf);
+    }
 
     int adreno_model = 0;
     if (gpu_name) {
@@ -965,6 +1011,9 @@ __attribute__((visibility("hidden"))) void ogd_scaling_init_defaults_for_gpu(con
         fprintf(f, "present_mode = fifo\n");
         fprintf(f, "force_sw_bc = 0\n");
         fprintf(f, "sw_bc_half_res = %d\n", sw_bc_half);
+        if (preserved_len > 0) {
+            fwrite(preserved, 1, preserved_len, f);
+        }
         fclose(f);
         rename(tmp, path);
     }
