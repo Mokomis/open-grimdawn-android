@@ -132,7 +132,13 @@ static int init_vulkan(void) {
 #define X(f) p##f = (PFN_##f)gipa(g_instance, #f);
     VK_FUNCS(X)
 #undef X
-    pvkEnumeratePhysicalDevices(g_instance, &n, devs);
+    {
+        VkResult enum_res = pvkEnumeratePhysicalDevices(g_instance, &n, devs);
+        if ((enum_res != VK_SUCCESS && enum_res != VK_INCOMPLETE) || n == 0) {
+            logf_("vkEnumeratePhysicalDevices failed res=%d count=%u", (int)enum_res, (unsigned)n);
+            return 0;
+        }
+    }
     g_phys = devs[0];
     for (i = 0; i < n; i++) {
         pvkGetPhysicalDeviceProperties(devs[i], &prop);

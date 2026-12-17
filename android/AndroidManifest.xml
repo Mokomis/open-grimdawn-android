@@ -19,7 +19,7 @@
         android:appCategory="game"
         android:hasCode="true"
         android:allowBackup="false"
-        android:extractNativeLibs="false">
+        android:extractNativeLibs="true">
         <activity
             android:name="org.opengrimdawn.android.OgdSetupActivity"
             android:exported="true"
