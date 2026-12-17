@@ -10,6 +10,9 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <string.h>
+#ifndef __APPLE__
+#include "ogd_vk_driver.h"
+#endif
 #define __cdecl
 #define __declspec(x)
 #ifndef MAX_PATH
@@ -49,7 +52,7 @@ static inline HMODULE LoadLibraryA(const char*n){
     }
     return NULL;
 #else
-    return dlopen("libvulkan.so",RTLD_NOW|RTLD_LOCAL);
+    return ogd_open_vulkan_library();
 #endif
 }
 #define GetProcAddress dlsym

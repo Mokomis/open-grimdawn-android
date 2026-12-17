@@ -1701,6 +1701,24 @@ void android_main(struct android_app *app)
     }
     __android_log_print(ANDROID_LOG_INFO, "OpenGrimDawn", "OGD_GAME_ROOT=%s",
                         getenv("OGD_GAME_ROOT") ? getenv("OGD_GAME_ROOT") : "(null)");
+    {
+        char buf[1024];
+        ogd_android_call_string_method("getSelectedDriverDir", buf, sizeof(buf));
+        if (buf[0]) setenv("OGD_VK_DRIVER_DIR", buf, 1); else unsetenv("OGD_VK_DRIVER_DIR");
+        ogd_android_call_string_method("getSelectedDriverLib", buf, sizeof(buf));
+        if (buf[0]) setenv("OGD_VK_DRIVER_LIB", buf, 1); else unsetenv("OGD_VK_DRIVER_LIB");
+        ogd_android_call_string_method("getSelectedDriverName", buf, sizeof(buf));
+        if (buf[0]) setenv("OGD_VK_DRIVER_NAME", buf, 1); else setenv("OGD_VK_DRIVER_NAME", "System Default", 1);
+        ogd_android_call_string_method("getNativeLibDir", buf, sizeof(buf));
+        if (buf[0]) setenv("OGD_NATIVE_LIB_DIR", buf, 1); else unsetenv("OGD_NATIVE_LIB_DIR");
+        ogd_android_call_string_method("getDriverTmpDir", buf, sizeof(buf));
+        if (buf[0]) setenv("OGD_TMP_LIB_DIR", buf, 1); else unsetenv("OGD_TMP_LIB_DIR");
+        __android_log_print(ANDROID_LOG_INFO, "OpenGrimDawn",
+                            "OGD_VK_DRIVER name=\"%s\" lib=\"%s\" hooks=\"%s\"",
+                            getenv("OGD_VK_DRIVER_NAME") ? getenv("OGD_VK_DRIVER_NAME") : "",
+                            getenv("OGD_VK_DRIVER_LIB") ? getenv("OGD_VK_DRIVER_LIB") : "",
+                            getenv("OGD_NATIVE_LIB_DIR") ? getenv("OGD_NATIVE_LIB_DIR") : "");
+    }
     ogd_extract_bundled_fonts(app->activity ? app->activity->assetManager : NULL);
     {
         int uf = ogd_ui_font();

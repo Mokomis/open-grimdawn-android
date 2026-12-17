@@ -100,6 +100,9 @@ static int init_vulkan(void) {
     VkQueueFamilyProperties qf[16];
     VkFormatProperties fp;
     if (!lib) { logf_("vulkan-1.dll not found"); return 0; }
+#ifndef __APPLE__
+    logf_("VK_DRIVER_LOADER: %s", ogd_vk_driver_status());
+#endif
     gipa = (PFN_vkGetInstanceProcAddr)GetProcAddress(lib, "vkGetInstanceProcAddr");
     create = (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
     app.apiVersion = VK_API_VERSION_1_3;
@@ -151,6 +154,9 @@ static int init_vulkan(void) {
         pvkGetPhysicalDeviceProperties2(g_phys, &p2);
         logf_("GPU_DRIVER id=%u name=\"%s\" info=\"%s\" safe_vulkan=%d",
               (unsigned)drv.driverID, drv.driverName, drv.driverInfo, safe_vk);
+#ifndef __APPLE__
+        ogd_vk_driver_set_reported(drv.driverName, drv.driverInfo);
+#endif
     } else {
         logf_("GPU_DRIVER id=0 name=\"unknown\" info=\"api<1.2\" safe_vulkan=%d", safe_vk);
     }

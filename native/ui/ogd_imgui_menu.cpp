@@ -23,6 +23,8 @@ void ogd_android_open_url(const char *url) __attribute__((weak));
 void ogd_apply_ui_font(int font_id) __attribute__((weak));
 int  ogd_vmouse_get(float *out_x, float *out_y) __attribute__((weak));
 void ogd_vmouse_set(int enabled) __attribute__((weak));
+const char *ogd_vk_driver_label(void) __attribute__((weak));
+const char *ogd_vk_driver_reported(void) __attribute__((weak));
 
 float ogd_audio_get_dialogue_boost(void) __attribute__((weak));
 void  ogd_audio_set_dialogue_boost(float v) __attribute__((weak));
@@ -700,6 +702,14 @@ void draw_system_dlc_tab() {
     ImGui::Text("Textures: %s   |   Swapchain: %s",
                 g_stats.hw_bc ? "Hardware BC1-BC7" : "Software RGBA8 Fallback",
                 g_stats.present_mode == 1 ? "Mailbox" : "FIFO (VSync)");
+    {
+        const char *vk_lbl = ogd_vk_driver_label ? ogd_vk_driver_label() : "System Default";
+        const char *vk_rep = ogd_vk_driver_reported ? ogd_vk_driver_reported() : "";
+        ImGui::Text("Vulkan Driver: %s", vk_lbl);
+        if (vk_rep && vk_rep[0]) {
+            ImGui::TextWrapped("Driver Info: %s", vk_rep);
+        }
+    }
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Installed Data & Expansions (Steam / GOG)");

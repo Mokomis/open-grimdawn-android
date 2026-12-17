@@ -201,6 +201,28 @@ def main() -> None:
     ):
         jobs.append((cpp_src, ui_dir / (cpp_src.stem + ".o"), cpp_common, imgui_deps, clangxx))
 
+    adreno_dir = REPO / "native/android/third_party/adrenotools"
+    adreno_obj_dir = obj_root / "adrenotools"
+    adreno_obj_dir.mkdir(parents=True, exist_ok=True)
+    adreno_cpp_flags = [
+        "--target=aarch64-linux-android29",
+        "-march=armv8-a", "-moutline-atomics",
+        "-fPIC", "-fno-emulated-tls", "-g0", "-O2", "-std=c++20",
+        "-Wno-unused-parameter", "-Wno-missing-field-initializers",
+        "-I", str(REPO / "native/android"),
+        "-I", str(adreno_dir / "include"),
+        "-I", str(adreno_dir),
+        "-I", str(adreno_dir / "lib/linkernsbypass"),
+    ]
+    for cpp_src in (
+        REPO / "native/android/ogd_vk_driver.cpp",
+        adreno_dir / "src/driver.cpp",
+        adreno_dir / "src/bcenabler.cpp",
+        adreno_dir / "lib/linkernsbypass/android_linker_ns.cpp",
+        adreno_dir / "lib/linkernsbypass/elf_soname_patcher.cpp",
+    ):
+        jobs.append((cpp_src, adreno_obj_dir / (cpp_src.stem + ".o"), adreno_cpp_flags, (), clangxx))
+
     # 3. Lifted PE32 shards
     lifted_inc = ["-I", str(REPO / "native/runtime"), "-I", str(REPO / "build/inc")]
     for mod in LIFTED_MODS:
@@ -272,6 +294,63 @@ def main() -> None:
         print(f"LINK ERROR:\n{res.stdout}\n{res.stderr}", file=sys.stderr)
         sys.exit(res.returncode)
     print(f"Built {args.output} ({args.output.stat().st_size} bytes)", flush=True)
+
+    # 4. Build AdrenoTools hook shared libraries alongside args.output
+    hook_src_dir = adreno_dir / "src/hook"
+    hook_impl_so = out_dir / "libhook_impl.so"
+    hook_impl_cmd = [
+        str(clangxx),
+        "--target=aarch64-linux-android29",
+        "-march=armv8-a", "-moutline-atomics",
+        "-fPIC", "-fno-emulated-tls", "-g0", "-O2", "-std=c++20",
+        "-fvisibility=hidden",
+        "-Wno-unused-parameter",
+        "-I", str(adreno_dir / "include"),
+        "-I", str(adreno_dir),
+        "-I", str(adreno_dir / "lib/linkernsbypass"),
+        "-shared",
+        str(hook_src_dir / "hook_impl.cpp"),
+        str(adreno_dir / "lib/linkernsbypass/android_linker_ns.cpp"),
+        str(adreno_dir / "lib/linkernsbypass/elf_soname_patcher.cpp"),
+        "-o", str(hook_impl_so),
+        "-static-libstdc++",
+        "-Wl,-soname,libhook_impl.so",
+        "-Wl,-z,max-page-size=16384",
+        "-Wl,-z,common-page-size=16384",
+        "-llog", "-landroid", "-ldl",
+    ]
+    res = subprocess.run(hook_impl_cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"HOOK LINK ERROR ({hook_impl_so.name}):\n{res.stdout}\n{res.stderr}", file=sys.stderr)
+        sys.exit(res.returncode)
+
+    for hook_c, hook_so_name in (
+        ("main_hook.c", "libmain_hook.so"),
+        ("file_redirect_hook.c", "libfile_redirect_hook.so"),
+        ("gsl_alloc_hook.c", "libgsl_alloc_hook.so"),
+    ):
+        hook_so = out_dir / hook_so_name
+        hook_cmd = [
+            str(clang),
+            "--target=aarch64-linux-android29",
+            "-march=armv8-a", "-moutline-atomics",
+            "-fPIC", "-fno-emulated-tls", "-g0", "-O2", "-std=c11",
+            "-fvisibility=hidden",
+            "-I", str(adreno_dir / "include"),
+            "-shared",
+            str(hook_src_dir / hook_c),
+            str(hook_impl_so),
+            "-o", str(hook_so),
+            f"-Wl,-soname,{hook_so_name}",
+            "-Wl,-z,global",
+            "-Wl,-z,max-page-size=16384",
+            "-Wl,-z,common-page-size=16384",
+        ]
+        res = subprocess.run(hook_cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            print(f"HOOK LINK ERROR ({hook_so_name}):\n{res.stdout}\n{res.stderr}", file=sys.stderr)
+            sys.exit(res.returncode)
+    print(f"Built AdrenoTools hooks in {out_dir}", flush=True)
 
 
 if __name__ == "__main__":

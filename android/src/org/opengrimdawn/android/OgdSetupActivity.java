@@ -46,6 +46,7 @@ public final class OgdSetupActivity extends Activity {
     private static final int REQ_TREE = 101;
     private static final int REQ_EXPORT_SAVES = 102;
     private static final int REQ_IMPORT_SAVES = 103;
+    private static final int REQ_IMPORT_DRIVER = 104;
     private static final String DIR_MIME = DocumentsContract.Document.MIME_TYPE_DIR;
     private static final String SAVE_REL_PATH = "Users/GrimDawn/Documents/My Games/Grim Dawn/save";
     static final String PREFS_NAME = "ogd_prefs";
@@ -85,6 +86,9 @@ public final class OgdSetupActivity extends Activity {
     private Button playBtn;
     private Button exportSavesBtn;
     private Button importSavesBtn;
+    private TextView driverValueView;
+    private Button selectDriverBtn;
+    private Button importDriverBtn;
     private boolean importing;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -364,6 +368,42 @@ public final class OgdSetupActivity extends Activity {
         crlp.leftMargin = OgdDialogs.dp(this, 10);
         saveRow.addView(crashBtn, crlp);
 
+        panel.addView(OgdDialogs.sectionLabel(this, "GPU Driver (Adreno / Turnip)", 10));
+        LinearLayout driverRow = new LinearLayout(this);
+        driverRow.setOrientation(LinearLayout.HORIZONTAL);
+        driverRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams drp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        drp.topMargin = OgdDialogs.dp(this, 6);
+        panel.addView(driverRow, drp);
+
+        driverValueView = new TextView(this);
+        driverValueView.setTextSize(13);
+        driverValueView.setTextColor(0xffece5d3);
+        driverValueView.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6), OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
+        driverValueView.setBackgroundColor(0xff161e20);
+        LinearLayout.LayoutParams dvlp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f);
+        driverRow.addView(driverValueView, dvlp);
+
+        selectDriverBtn = new Button(this);
+        selectDriverBtn.setText("Select Driver");
+        OgdDialogs.styleChoiceButton(selectDriverBtn, false);
+        selectDriverBtn.setOnClickListener(v -> showDriverChooser());
+        LinearLayout.LayoutParams sdlp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f);
+        sdlp.leftMargin = OgdDialogs.dp(this, 8);
+        driverRow.addView(selectDriverBtn, sdlp);
+
+        importDriverBtn = new Button(this);
+        importDriverBtn.setText("Import Driver (.zip)");
+        OgdDialogs.styleChoiceButton(importDriverBtn, false);
+        importDriverBtn.setOnClickListener(v -> openDriverPicker());
+        LinearLayout.LayoutParams idlp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.95f);
+        idlp.leftMargin = OgdDialogs.dp(this, 8);
+        driverRow.addView(importDriverBtn, idlp);
+
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(0xff101516);
@@ -438,6 +478,11 @@ public final class OgdSetupActivity extends Activity {
         playBtn.setEnabled(baseOk && !importing);
         if (exportSavesBtn != null) exportSavesBtn.setEnabled(!importing);
         if (importSavesBtn != null) importSavesBtn.setEnabled(!importing);
+        if (selectDriverBtn != null) selectDriverBtn.setEnabled(!importing);
+        if (importDriverBtn != null) importDriverBtn.setEnabled(!importing);
+        if (driverValueView != null) {
+            driverValueView.setText("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
+        }
         if (!importing && statusView.getText().length() == 0) {
             statusView.setText(baseOk
                     ? "Ready to play, or import a Steam/GOG folder or DLC directory to add expansions."
@@ -461,6 +506,77 @@ public final class OgdSetupActivity extends Activity {
         startActivityForResult(intent, reqCode);
     }
 
+    private void openDriverPicker() {
+        if (importing) return;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"});
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(intent, REQ_IMPORT_DRIVER);
+    }
+
+    private void showDriverChooser() {
+        if (importing) return;
+        List<OgdDriverManager.DriverInfo> drivers = OgdDriverManager.listDrivers(this);
+        String selectedId = OgdDriverManager.getSelectedDriverId(this);
+        String[] labels = new String[drivers.size() + 1];
+        labels[0] = (selectedId.isEmpty() ? "[Active] " : "") + "System Default (Qualcomm / Device Vulkan)";
+        for (int i = 0; i < drivers.size(); i++) {
+            OgdDriverManager.DriverInfo d = drivers.get(i);
+            boolean active = d.id.equals(selectedId);
+            labels[i + 1] = (active ? "[Active] " : "") + d.displayName();
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Select Vulkan Driver")
+                .setItems(labels, (dlg, which) -> {
+                    if (which == 0) {
+                        OgdDriverManager.setSelectedDriverId(this, "");
+                        statusView.setText("Vulkan driver set to System Default.");
+                    } else if (which - 1 < drivers.size()) {
+                        OgdDriverManager.DriverInfo d = drivers.get(which - 1);
+                        OgdDriverManager.setSelectedDriverId(this, d.id);
+                        statusView.setText("Vulkan driver set to: " + d.displayName());
+                    }
+                    refreshStatus();
+                })
+                .setNegativeButton("Close", null);
+        if (!drivers.isEmpty()) {
+            b.setNeutralButton("Delete Driver...", (dlg, which) -> showDeleteDriverChooser(drivers));
+        }
+        OgdDialogs.show(b, null);
+    }
+
+    private void showDeleteDriverChooser(List<OgdDriverManager.DriverInfo> drivers) {
+        String[] labels = new String[drivers.size()];
+        for (int i = 0; i < drivers.size(); i++) {
+            labels[i] = drivers.get(i).displayName();
+        }
+        OgdDialogs.show(new AlertDialog.Builder(this)
+                .setTitle("Delete Imported Driver")
+                .setItems(labels, (dlg, which) -> {
+                    if (which >= 0 && which < drivers.size()) {
+                        OgdDriverManager.DriverInfo d = drivers.get(which);
+                        OgdDriverManager.deleteDriver(this, d.id);
+                        statusView.setText("Deleted driver: " + d.displayName());
+                        refreshStatus();
+                    }
+                })
+                .setNegativeButton("Cancel", null), null);
+    }
+
+    private void startImportDriver(Uri zipUri) {
+        beginTransfer("Importing Vulkan driver (.zip)...");
+        executor.execute(() -> {
+            try {
+                OgdDriverManager.DriverInfo info = OgdDriverManager.importZip(this, zipUri);
+                finishImport(true, "Imported & selected driver: " + info.displayName());
+            } catch (Exception e) {
+                finishImport(false, "Driver import failed: " + e.getMessage());
+            }
+        });
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -472,6 +588,8 @@ public final class OgdSetupActivity extends Activity {
             startExportSaves(uri);
         } else if (requestCode == REQ_IMPORT_SAVES) {
             startImportSaves(uri);
+        } else if (requestCode == REQ_IMPORT_DRIVER) {
+            startImportDriver(uri);
         }
     }
 

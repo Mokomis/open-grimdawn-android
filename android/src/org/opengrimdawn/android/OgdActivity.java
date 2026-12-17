@@ -63,6 +63,26 @@ public final class OgdActivity extends NativeActivity {
         return updateBadge != null ? updateBadge.getDownloadUrl() : "";
     }
 
+    public String getSelectedDriverDir() {
+        return OgdDriverManager.getSelectedDriverDir(this);
+    }
+
+    public String getSelectedDriverLib() {
+        return OgdDriverManager.getSelectedDriverLib(this);
+    }
+
+    public String getSelectedDriverName() {
+        return OgdDriverManager.getSelectedDriverName(this);
+    }
+
+    public String getNativeLibDir() {
+        return OgdDriverManager.getNativeLibDir(this);
+    }
+
+    public String getDriverTmpDir() {
+        return OgdDriverManager.getDriverTmpDir(this);
+    }
+
     public void openTextInput() {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
