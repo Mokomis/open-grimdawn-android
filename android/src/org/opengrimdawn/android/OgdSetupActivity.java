@@ -616,7 +616,9 @@ public final class OgdSetupActivity extends Activity {
         boolean legacyParentInstalled = !storageTargets.isEmpty()
                 && isBaseInstalled(storageTargets.get(Math.min(selectedStorageIndex, storageTargets.size() - 1)).dir);
         StringBuilder pathNote = new StringBuilder();
-        pathNote.append("Install Folder: ").append(targetRoot != null ? targetRoot.getAbsolutePath() : "Unavailable");
+        pathNote.append("Install Folder: ").append(targetRoot != null ? targetRoot.getAbsolutePath() : "Unavailable")
+                .append("\nAll game files, saves, and shader caches for this edition stay isolated inside /")
+                .append(selectedEdition.installSubdir()).append("/, separate from other editions.");
         if (targetRoot != null && isBaseInstalled(targetRoot)) {
             pathNote.append("\n[Existing ").append(selectedEdition.displayName()).append(" install found here]");
         } else if (legacyParentInstalled) {
@@ -633,8 +635,21 @@ public final class OgdSetupActivity extends Activity {
     }
 
     private void renderStepFolders() {
+        TextView guide = makeInfoCard(
+                "\u2022 " + selectedEdition.sourceFolderPrompt()
+                        + " (Required): Pick your 32-bit PC Grim Dawn root folder. Any DLCs already inside it (Crucible, AoM, FG, FoA) are detected automatically \u2014 nothing copies until Step 6.\n"
+                        + "\u2022 + Separate DLC Folder (Optional): Only needed if a DLC/expansion is stored outside your main "
+                        + selectedEdition.displayName() + " folder. Queued DLCs merge into /"
+                        + selectedEdition.installSubdir() + "/ at Step 6.\n"
+                        + "\u2022 Restore Save Backup (Optional): Pick a PC Grim Dawn save/ folder or exported OpenGrimDawn-Saves/ backup to copy your characters & stash into /"
+                        + selectedEdition.installSubdir() + "/ at Step 6. Skip for a fresh start.");
+        stepContainer.addView(guide);
+
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.topMargin = OgdDialogs.dp(this, 8);
         int gap = OgdDialogs.dp(this, 8);
 
         Button pickMainBtn = new Button(this);
@@ -662,7 +677,7 @@ public final class OgdSetupActivity extends Activity {
         svlp.leftMargin = gap;
         actions.addView(pickSaveBtn, svlp);
 
-        stepContainer.addView(actions);
+        stepContainer.addView(actions, alp);
 
         TextView card = makeInfoCard(buildFolderInspectionSummary());
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
