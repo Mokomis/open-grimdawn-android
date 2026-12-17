@@ -250,6 +250,12 @@ static void record_initial_texture(VkCommandBuffer command, oa_tex *t,
                 rt_fatal("flush initial texture staging buffer failed");
         }
         image_layout(command,t->image,aspect,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,final_layout);
+    } else if (t->is_rt && !t->is_depth) {
+        VkClearColorValue zero = {{0.0f, 0.0f, 0.0f, 0.0f}};
+        VkImageSubresourceRange range = {aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+        image_layout(command, t->image, aspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        pvkCmdClearColorImage(command, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+        image_layout(command, t->image, aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, final_layout);
     } else {
         image_layout(command,t->image,aspect,VK_IMAGE_LAYOUT_UNDEFINED,final_layout);
     }

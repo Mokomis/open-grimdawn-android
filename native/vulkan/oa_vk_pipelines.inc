@@ -236,13 +236,20 @@ static VkPipeline build_pipeline(const pipe_key *k, VkPipelineLayout layout, VkP
             }
             att[i].colorWriteMask = r ? (r[7] & 0xf) : 0xf;
             if (r && r[0]) {
-                att[i].blendEnable = VK_TRUE;
-                att[i].srcColorBlendFactor = blend_factor(r[1]);
-                att[i].dstColorBlendFactor = blend_factor(r[2]);
-                att[i].colorBlendOp = blend_op(r[3]);
-                att[i].srcAlphaBlendFactor = blend_factor(r[4]);
-                att[i].dstAlphaBlendFactor = blend_factor(r[5]);
-                att[i].alphaBlendOp = blend_op(r[6]);
+                VkBlendFactor srcC = blend_factor(r[1]), dstC = blend_factor(r[2]);
+                VkBlendOp opC = blend_op(r[3]);
+                VkBlendFactor srcA = blend_factor(r[4]), dstA = blend_factor(r[5]);
+                VkBlendOp opA = blend_op(r[6]);
+                if (!(srcC == VK_BLEND_FACTOR_ONE && dstC == VK_BLEND_FACTOR_ZERO && opC == VK_BLEND_OP_ADD &&
+                      srcA == VK_BLEND_FACTOR_ONE && dstA == VK_BLEND_FACTOR_ZERO && opA == VK_BLEND_OP_ADD)) {
+                    att[i].blendEnable = VK_TRUE;
+                    att[i].srcColorBlendFactor = srcC;
+                    att[i].dstColorBlendFactor = dstC;
+                    att[i].colorBlendOp = opC;
+                    att[i].srcAlphaBlendFactor = srcA;
+                    att[i].dstAlphaBlendFactor = dstA;
+                    att[i].alphaBlendOp = opA;
+                }
             }
         }
     }

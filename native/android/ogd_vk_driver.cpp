@@ -27,6 +27,41 @@ extern "C" void *ogd_open_vulkan_library(void)
     const char *name = getenv("OGD_VK_DRIVER_NAME");
     const char *hook_dir = getenv("OGD_NATIVE_LIB_DIR");
     const char *tmp_dir = getenv("OGD_TMP_LIB_DIR");
+    const char *game_root = getenv("OGD_GAME_ROOT");
+    char tu_debug[128] = "";
+
+    if (game_root && *game_root) {
+        char ini_path[1024];
+        snprintf(ini_path, sizeof(ini_path), "%s/scaling.ini", game_root);
+        FILE *ini = fopen(ini_path, "r");
+        if (ini) {
+            char line[256];
+            while (fgets(line, sizeof(line), ini)) {
+                char *eq = strchr(line, '=');
+                if (!eq) continue;
+                *eq = '\0';
+                char *k = line;
+                while (*k == ' ' || *k == '\t') k++;
+                char *ke = eq;
+                while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
+                *ke = '\0';
+                if (strcasecmp(k, "tu_debug") != 0) continue;
+                char *v = eq + 1;
+                while (*v == ' ' || *v == '\t') v++;
+                char *ve = v + strlen(v);
+                while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t' || ve[-1] == '\r' || ve[-1] == '\n')) ve--;
+                *ve = '\0';
+                if (*v) {
+                    snprintf(tu_debug, sizeof(tu_debug), "%s", v);
+                }
+            }
+            fclose(ini);
+        }
+    }
+    if (tu_debug[0]) {
+        setenv("TU_DEBUG", tu_debug, 1);
+        __android_log_print(ANDROID_LOG_INFO, "OpenGrimDawn", "VK_DRIVER_LOADER: TU_DEBUG=\"%s\"", tu_debug);
+    }
 
     if (name && *name) {
         snprintf(g_driver_label, sizeof(g_driver_label), "%s", name);
@@ -58,8 +93,13 @@ extern "C" void *ogd_open_vulkan_library(void)
             );
             if (h && dlsym(h, "vkGetInstanceProcAddr") != NULL) {
                 g_vk_handle = h;
-                snprintf(g_driver_status, sizeof(g_driver_status),
-                         "custom name=\"%s\" lib=\"%s\" status=ok", g_driver_label, lib);
+                if (tu_debug[0]) {
+                    snprintf(g_driver_status, sizeof(g_driver_status),
+                             "custom name=\"%s\" lib=\"%s\" status=ok tu_debug=\"%s\"", g_driver_label, lib, tu_debug);
+                } else {
+                    snprintf(g_driver_status, sizeof(g_driver_status),
+                             "custom name=\"%s\" lib=\"%s\" status=ok", g_driver_label, lib);
+                }
                 __android_log_print(ANDROID_LOG_INFO, "OpenGrimDawn", "VK_DRIVER_LOADER: %s", g_driver_status);
                 return g_vk_handle;
             }

@@ -22,7 +22,7 @@ enum {
     OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpKill = 252, OpReturn = 253
 };
 /* GLSL.std.450 */
-enum { G_RoundEven = 2, G_Trunc = 3, G_FAbs = 4, G_SAbs = 5, G_Floor = 8, G_Ceil = 9, G_Fract = 10, G_Sin = 13, G_Cos = 14, G_Exp2 = 29, G_Log2 = 30, G_Sqrt = 31, G_InverseSqrt = 32, G_FMin = 37, G_UMin = 38, G_SMin = 39, G_FMax = 40, G_UMax = 41, G_SMax = 42, G_FClamp = 43 };
+enum { G_RoundEven = 2, G_Trunc = 3, G_FAbs = 4, G_SAbs = 5, G_Floor = 8, G_Ceil = 9, G_Fract = 10, G_Sin = 13, G_Cos = 14, G_Exp2 = 29, G_Log2 = 30, G_Sqrt = 31, G_InverseSqrt = 32, G_FMin = 37, G_UMin = 38, G_SMin = 39, G_FMax = 40, G_UMax = 41, G_SMax = 42, G_FClamp = 43, G_NMin = 79, G_NMax = 80, G_NClamp = 81 };
 /* Storage classes, decorations, builtins */
 enum { SC_UniformConstant = 0, SC_Input = 1, SC_Uniform = 2, SC_Output = 3, SC_Function = 7, SC_PushConstant = 9 };
 enum { D_Block = 2, D_ArrayStride = 6, D_BuiltIn = 11, D_NoPerspective = 13, D_Flat = 14, D_Centroid = 16, D_Location = 30, D_Binding = 33, D_DescriptorSet = 34, D_Offset = 35 };
@@ -403,7 +403,7 @@ static void store_dst(ctx *c, operand *o, uint32_t v, int kind, int saturate) {
     f = bitcast(c, v, kind, K_FLOAT, 4);
     if (saturate) {
         uint32_t r = id(c), lo = splat(c, K_FLOAT, 0), hi = splat(c, K_FLOAT, 0x3f800000);
-        ins(&c->code, OpExtInst, 7, t, r, c->glsl, U(G_FClamp), f, lo, hi);
+        ins(&c->code, OpExtInst, 7, t, r, c->glsl, U(G_NClamp), f, lo, hi);
         f = r;
     }
     if (o->type == R_DEPTH) {
@@ -840,7 +840,7 @@ static uint32_t render_region_coord(ctx *c, uint32_t slot, uint32_t image, uint3
         }
         uint32_t scaled_coord = bin(c, OpFMul, c->vec2[K_FLOAT], coord, fraction);
         transformed = id(c);
-        ins(&c->code, OpExtInst, 7, c->vec2[K_FLOAT], transformed, c->glsl, U(G_FClamp), scaled_coord, edge, upper);
+        ins(&c->code, OpExtInst, 7, c->vec2[K_FLOAT], transformed, c->glsl, U(G_NClamp), scaled_coord, edge, upper);
     }
     ins(&c->code, OpBranch, 1, merge);
     ins(&c->code, OpLabel, 1, unchanged);
@@ -971,8 +971,8 @@ static void instruction(ctx *c) {
     case S_ADD: BIN_F(OpFAdd);
     case S_MUL: BIN_F(OpFMul);
     case S_DIV: BIN_F(OpFDiv);
-    case S_MIN: BIN_EXT_F(G_FMin);
-    case S_MAX: BIN_EXT_F(G_FMax);
+    case S_MIN: BIN_EXT_F(G_NMin);
+    case S_MAX: BIN_EXT_F(G_NMax);
     case S_MAD:
         parse_operand(c, &d); parse_operand(c, &a); parse_operand(c, &b); parse_operand(c, &e);
         { uint32_t x = load_src(c, &a, K_FLOAT), y = load_src(c, &b, K_FLOAT), z = load_src(c, &e, K_FLOAT); store_dst(c, &d, bin(c, OpFAdd, t4, bin(c, OpFMul, t4, x, y), z), K_FLOAT, sat); }
