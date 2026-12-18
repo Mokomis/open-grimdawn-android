@@ -7,7 +7,7 @@
 
 ## 1. Executive Summary
 
-*Grim Dawn* (32-bit x86 / DirectX 11) is an unusually clean match for the `open-amalur-android` AOT recompilation architecture (`x86-32 -> C -> ARM64` + native Win32/Vulkan Android host):
+*Grim Dawn* (32-bit x86 / DirectX 11) is an unusually clean match for an AOT recompilation architecture (`x86-32 -> C -> ARM64` + native Win32/Vulkan Android host):
 
 1. **Compact proprietary code (~16.1 MB mapped):** The entire proprietary game + engine + hardware plugins span 6 PE32 modules (`Grim Dawn.exe`, `Engine.dll`, `Game.dll`, `Direct3D11.dll`, `DirectInput.dll`, `DS8Sound.dll`). `Widget.dll` is editor-only and not imported by the game.
 2. **Clean plugin isolation:** `Grim Dawn.exe`, `Engine.dll`, and `Game.dll` have **zero direct Direct3D, DirectInput, or DirectSound imports**. All graphics, input, and audio pass through three tiny plugin DLLs (`Direct3D11.dll` 115 KB, `DirectInput.dll` 44 KB, `DS8Sound.dll` 39 KB).
@@ -43,10 +43,10 @@ All 6 modules are PE32 (`0x10b`), relocatable (`reloc=True`), with zero TLS call
 
 Across all 6 core modules combined, the deduplicated external import surface is compact:
 
-### A. Graphics, Input, and Audio (Reuse `open-amalur-android` Host)
+### A. Graphics, Input, and Audio (Native Vulkan & Android Host)
 | DLL | Unique Imports | Strategy |
 | :--- | :---: | :--- |
-| `d3d11.dll` | 1 (`D3D11CreateDevice`) | Reuse `open-amalur-android` D3D11->Vulkan COM/draw backend (`oa_vk_*`, `oa_dxbc.c`); wire missing `UpdateSubresource` (slot 48), `CopyResource` (slot 47), `GenerateMips` (slot 54), and `ResolveSubresource` (slot 57) in `oa_vk_setup.inc`, plus `Texture2DMS` (`dim=7`, `ld_ms`) or deferred stub for `DSResolvePixelShader`. |
+| `d3d11.dll` | 1 (`D3D11CreateDevice`) | Native D3D11->Vulkan COM/draw backend (`oa_vk_*`, `oa_dxbc.c`); wire missing `UpdateSubresource` (slot 48), `CopyResource` (slot 47), `GenerateMips` (slot 54), and `ResolveSubresource` (slot 57) in `oa_vk_setup.inc`, plus `Texture2DMS` (`dim=7`, `ld_ms`) or deferred stub for `DSResolvePixelShader`. |
 | `dxgi.dll` | 1 (`CreateDXGIFactory1`) | Reuse `oa_vk_dxgi.inc` and export `CreateDXGIFactory1` in the DXGI HLE table. |
 | `d3dcompiler_43.dll` | 2 (`D3DCompile`, `D3DReflect`) | **Verified:** `D3DCompile` is used for 6 hardcoded internal shaders (`SimpleVertexShader`, `SimplePixelShader`, `InternalVertexShader`, `TexturedPixelShader`, `ColoredPixelShader`, `DSResolvePixelShader`; `vs_5_0`/`ps_5_0`, `Flags1=0x9000`, verbatim HLSL + SHA-256 archived in `analysis/Grim-Dawn-PE32-Neon.md`) plus 1 dynamic yellow debug PS (`D:10010B03`). Precompile the 6 shaders offline to FXC DXBC and serve them by hash; all game shaders live in `resources/Shaders.arc` (SSH v4 container `53 53 48 04` with LZ4-compressed `.arc` records). `D3DReflect` (`GetDesc`, `GetResourceBindingDesc`, `GetResourceBindingDescByName`, `GetConstantBufferByIndex`, `GetOutputParameterDesc`) is already covered by `reflection_android.inc`. **No runtime HLSL compiler is needed on Android.** |
 | `xinput1_3.dll` | 1 (`ord:2` = `XInputGetState`) | Direct Android gamepad + virtual touch-pad bridge. |
@@ -56,13 +56,13 @@ Across all 6 core modules combined, the deduplicated external import surface is 
 ### B. Win32 OS Surface
 | DLL | Unique Imports | Notes |
 | :--- | :---: | :--- |
-| `KERNEL32.dll` | 95 | Standard file I/O, `CreateThread`, `CriticalSection`, `Event`, `Mutex`, `WaitFor*`, `VirtualAlloc`, `MapViewOfFile`, `LoadLibraryA`/`GetProcAddress`, `QueryPerformanceCounter`. Almost 1:1 overlap with `open-amalur-android`; add `GetOverlappedResult` (used by `E:10078D81`), `GetPhysicallyInstalledSystemMemory`, and dynamic `InitializeConditionVariable`/`SleepConditionVariableCS`/`WakeAllConditionVariable`. |
+| `KERNEL32.dll` | 95 | Standard file I/O, `CreateThread`, `CriticalSection`, `Event`, `Mutex`, `WaitFor*`, `VirtualAlloc`, `MapViewOfFile`, `LoadLibraryA`/`GetProcAddress`, `QueryPerformanceCounter`. Add `GetOverlappedResult` (used by `E:10078D81`), `GetPhysicallyInstalledSystemMemory`, and dynamic `InitializeConditionVariable`/`SleepConditionVariableCS`/`WakeAllConditionVariable`. |
 | `USER32.dll` | 64 | Window lifecycle, message pump, cursor/input events, display enumeration. |
 | `GDI32.dll` | 21 | Monitor/font/surface queries (mostly stub/minimal bridge). |
 | `ADVAPI32.dll` / `SHELL32.dll` / `WINMM.dll` / `ole32.dll` / `PSAPI.dll` | 16 total | Registry/save-path redirection (`SHGetSpecialFolderPathA` with `CSIDL_PERSONAL=5` -> app-private `\My Games\Grim Dawn` root), `timeGetTime`/`timeBeginPeriod`, memory stats. |
 | `WS2_32.dll` / `IPHLPAPI.dll` / `WININET.dll` | 37 total | Offline stub for Phase 1; POSIX socket bridge later if LAN/multiplayer is desired. |
 
-### C. Dynamic MSVC 14 CRT / STL (Key Difference vs. Amalur)
+### C. Dynamic MSVC 14 CRT / STL
 | DLL | Unique Imports | Strategy |
 | :--- | :---: | :--- |
 | `api-ms-win-crt-*.dll` (11 DLLs) | 152 | Standard C99/UCRT functions (`stdio`, `string`, `math`, `heap`, `time`, `filesystem`, `runtime`) -> bridge directly to Android Bionic libc/libm (extending `crt_port.c`). |
@@ -79,7 +79,7 @@ Across all 6 core modules combined, the deduplicated external import surface is 
 | `libvorbisfile.dll` | 7 | Native ARM64 `libvorbisfile` bridge (`ov_open_callbacks`, `ov_read`, `ov_info`, `ov_time_seek`, etc.). |
 | `zlibwapi.dll` | 3 | Native ARM64 `zlib` bridge (`ord:1, 26, 39`). |
 | `lua51.dll` | 1 static (`lua_newstate`) + dynamic `GetProcAddress` (`lua_*`) | **Verified (Phase 0):** `Grim Dawn.exe`, `Engine.dll`, and `Game.dll` resolve the Lua 5.1 C API via `GetProcAddress` and pass guest `lua_CFunction` callbacks. Because `lua51.dll` is only `340 KB` of plain C, **lift `lua51.dll` directly into the guest address space** (`0x12300000`) to avoid guest<->host Lua callback thunking. |
-| `steam_api.dll` | 14 | Offline Steam stub (reusing `open-amalur-android/native/steam_*.inc`). |
+| `steam_api.dll` | 14 | Offline Steam stub (native Android HLE stubs). |
 | `StatReport.dll` / `CrashReport.dll` | 12 total | No-op stubs (log crashes locally on Android instead). |
 
 ---
@@ -96,7 +96,7 @@ Across all 6 core modules combined, the deduplicated external import surface is 
 ## 5. Phased Implementation Plan
 
 * **Milestone 0 — Multi-PE Lifting & Environment Audit:**
-  * Extend `open-amalur-android/translator` (`rebase_pe.py` + `lift.py`) to lift all 6 core modules + `lua51.dll` + `MSVCP140.dll` + `VCRUNTIME140.dll` and resolve cross-DLL IATs cleanly into a single static C/ARM64 link unit.
+  * Use `translator/` (`rebase_pe.py` + `lift.py`) to lift all 6 core modules + `lua51.dll` + `MSVCP140.dll` + `VCRUNTIME140.dll` and resolve cross-DLL IATs cleanly into a single static C/ARM64 link unit.
   * Precompile the 6 verbatim internal HLSL shaders from `analysis/Grim-Dawn-PE32-Neon.md` (`Flags1=0x9000`, `vs_5_0`/`ps_5_0`) into FXC DXBC blobs for the `D3DCompile` shim.
 * **Milestone 0.5 — Isolated `Direct3D11.dll` Render Proof (ARM64):**
   * Close the D3D11/DXGI host gaps (`CreateDXGIFactory1`, `UpdateSubresource`, `CopyResource`, `GenerateMips`, `ResolveSubresource`, `Texture2DMS` handling for `DSResolvePixelShader`).
