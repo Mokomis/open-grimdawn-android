@@ -118,6 +118,32 @@ static inline void sts16(uint32_t a, uint16_t v) { X86_ST_PLAIN(uint16_t, a, v);
 static inline void sts32(uint32_t a, uint32_t v) { X86_ST_PLAIN(uint32_t, a, v); }
 static inline void sts64(uint32_t a, uint64_t v) { X86_ST_PLAIN(uint64_t, a, v); }
 static inline float ldsf(uint32_t a) { uint32_t u = lds32(a); float v; memcpy(&v, &u, 4); return v; }
+
+static inline void x86_rep_movsd(uint32_t *esi, uint32_t *edi, uint32_t *ecx, int df)
+{
+    uint32_t n = *ecx;
+    if (!n) return;
+    if (!df && n <= 0x10000000u) {
+        uint32_t bytes = n * 4u;
+        uint32_t s = *esi, d = *edi;
+        if ((uint32_t)(d - s) >= bytes && (uint32_t)(s - d) >= bytes && s >= 0x10000u && d >= 0x10000u) {
+#if X86_TSO
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+            memcpy((void *)X86_PTR(d), (const void *)X86_PTR(s), (size_t)bytes);
+#if X86_TSO
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+            *esi = s + bytes;
+            *edi = d + bytes;
+            *ecx = 0;
+            return;
+        }
+    }
+    uint32_t step = df ? 4294967292u : 4u;
+    while (n--) { st32(*edi, ld32(*esi)); *esi += step; *edi += step; }
+    *ecx = 0;
+}
 static inline double ldsd(uint32_t a) { uint64_t u = lds64(a); double v; memcpy(&v, &u, 8); return v; }
 static inline void stsf(uint32_t a, float v) { uint32_t u; memcpy(&u, &v, 4); sts32(a, u); }
 /* X86_FLOAT_PLAIN: floating-point accesses skip the ordering: no lock-free code publishes through

@@ -1430,6 +1430,9 @@ class FnLifter:
         kind = mn[:-1]
         # Direction flag: F.df (std/cld); the step is negative when it is set.
         step = f"(F.df ? {-step & 0xFFFFFFFF}u : {step}u)"
+        if kind == "movs" and bits == 32 and p == "rep":
+            self.e("x86_rep_movsd(&esi, &edi, &ecx, F.df);")
+            return
         if kind == "movs":
             body = f"st{bits}(edi, ld{bits}(esi)); esi += {step}; edi += {step};"
         elif kind == "stos":

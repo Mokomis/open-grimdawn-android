@@ -299,10 +299,10 @@ def main() -> None:
         "-Wl,-u,ANativeActivity_onCreate",
     ]
     if not is_steam:
-        link_cmd.extend(["-Wl,--wrap=f_1021E5D0", "-Wl,--wrap=f_10164840"])
+        link_cmd.extend(["-Wl,--wrap=f_1021E5D0", "-Wl,--wrap=f_10164840", "-Wl,--wrap=f_1004DA80"])
     else:
         link_cmd.extend(["-Wl,--wrap=f_004C8EF0", "-Wl,--wrap=f_004C9A80",
-                         "-Wl,--wrap=f_10222EF0", "-Wl,--wrap=f_101631A0"])
+                         "-Wl,--wrap=f_10222EF0", "-Wl,--wrap=f_101631A0", "-Wl,--wrap=f_1004E940"])
     link_cmd.extend(["-lm", "-llog", "-landroid", "-laaudio", "-lz", "-ldl"])
     print(f"Linking {args.output} ({len(all_objs)} objects)...", flush=True)
     res = subprocess.run(link_cmd, capture_output=True, text=True)

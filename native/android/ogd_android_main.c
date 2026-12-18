@@ -15,6 +15,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -22,7 +23,9 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
 #include <ctype.h>
 
@@ -77,6 +80,111 @@ static struct android_app *g_app;
 static ANativeActivity *g_ogd_activity;
 static pthread_t g_guest_thread;
 static int g_guest_started;
+
+/* ---- Opt-in SIGPROF CPU hot-spot sampler (gated on <root>/profile.trigger) ---- */
+#define OGD_PROF_TARGET 3000u
+static uintptr_t g_prof_lib_base = 0;
+static _Atomic int g_prof_active = 0;
+static _Atomic uint32_t g_prof_n = 0;
+static uint32_t g_prof_pcs[OGD_PROF_TARGET];
+
+static void ogd_prof_sig(int sig, siginfo_t *si, void *uc)
+{
+    (void)sig;
+    (void)si;
+    if (!uc || !atomic_load_explicit(&g_prof_active, memory_order_relaxed)) return;
+    if (!pthread_equal(pthread_self(), g_guest_thread)) return;
+    uint32_t idx = atomic_fetch_add_explicit(&g_prof_n, 1u, memory_order_relaxed);
+    if (idx >= OGD_PROF_TARGET) return;
+#if defined(__aarch64__)
+    uintptr_t pc = (uintptr_t)((const ucontext_t *)uc)->uc_mcontext.pc;
+#else
+    uintptr_t pc = 0;
+#endif
+    uintptr_t base = g_prof_lib_base;
+    if (base && pc >= base && (pc - base) < 0x05000000u) {
+        g_prof_pcs[idx] = (uint32_t)(pc - base);
+    } else {
+        g_prof_pcs[idx] = 0xFFFFFFF0u;
+    }
+}
+
+static int ogd_prof_u32_cmp(const void *a, const void *b)
+{
+    uint32_t va = *(const uint32_t *)a, vb = *(const uint32_t *)b;
+    return (va > vb) - (va < vb);
+}
+
+static void ogd_prof_tick(int in_game)
+{
+    static int s_state = 0; /* 0=idle, 1=running, 2=done */
+    static char s_trig[1024] = "";
+    if (s_state == 2) return;
+
+    if (s_state == 0) {
+        if (!in_game || !g_guest_started) return;
+        const char *root = getenv("OGD_GAME_ROOT");
+        if (!root || !*root) { s_state = 2; return; }
+        snprintf(s_trig, sizeof(s_trig), "%s/profile.trigger", root);
+        if (access(s_trig, F_OK) != 0) return;
+
+        Dl_info dl;
+        if (!dladdr((void *)ogd_prof_sig, &dl) || !dl.dli_fbase) { s_state = 2; return; }
+        g_prof_lib_base = (uintptr_t)dl.dli_fbase;
+        atomic_store_explicit(&g_prof_n, 0u, memory_order_relaxed);
+        atomic_store_explicit(&g_prof_active, 1, memory_order_release);
+
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = ogd_prof_sig;
+        sa.sa_flags = SA_SIGINFO | SA_RESTART;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGPROF, &sa, NULL);
+
+        struct itimerval it = { {0, 2000}, {0, 2000} };
+        setitimer(ITIMER_PROF, &it, NULL);
+        rt_log("PROF_START: base=%#lx target=%u hz=500", (unsigned long)g_prof_lib_base, OGD_PROF_TARGET);
+        s_state = 1;
+        return;
+    }
+
+    uint32_t n = atomic_load_explicit(&g_prof_n, memory_order_acquire);
+    if (n < OGD_PROF_TARGET) return;
+
+    struct itimerval zero = { {0, 0}, {0, 0} };
+    setitimer(ITIMER_PROF, &zero, NULL);
+    atomic_store_explicit(&g_prof_active, 0, memory_order_release);
+    unlink(s_trig);
+    s_state = 2;
+
+    uint32_t count = (n > OGD_PROF_TARGET) ? OGD_PROF_TARGET : n;
+    for (uint32_t i = 0; i < count; i++) {
+        if (g_prof_pcs[i] != 0xFFFFFFF0u) g_prof_pcs[i] &= ~0x1Fu;
+    }
+    qsort(g_prof_pcs, count, sizeof(uint32_t), ogd_prof_u32_cmp);
+
+    typedef struct { uint32_t off, cnt; } ProfBin;
+    ProfBin bins[OGD_PROF_TARGET];
+    uint32_t nb = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (nb > 0 && bins[nb - 1].off == g_prof_pcs[i]) bins[nb - 1].cnt++;
+        else { bins[nb].off = g_prof_pcs[i]; bins[nb].cnt = 1u; nb++; }
+    }
+    for (uint32_t i = 0; i < nb; i++) {
+        for (uint32_t j = i + 1; j < nb; j++) {
+            if (bins[j].cnt > bins[i].cnt) {
+                ProfBin t = bins[i]; bins[i] = bins[j]; bins[j] = t;
+            }
+        }
+    }
+    uint32_t top = nb < 30u ? nb : 30u;
+    rt_log("PROF_DONE: samples=%u unique_bins=%u", count, nb);
+    for (uint32_t i = 0; i < top; i++) {
+        rt_log("PROF_HOT: #%02u +0x%07x samples=%u (%.1f%%)",
+               i + 1u, bins[i].off, bins[i].cnt,
+               100.0 * (double)bins[i].cnt / (double)count);
+    }
+}
 
 const char *rt_data_root(void)
 {
@@ -2120,6 +2228,7 @@ void android_main(struct android_app *app)
                 prev_in_game = in_game;
                 ogd_imgui_set_in_game(in_game);
             }
+            ogd_prof_tick(in_game);
             if (!update_resolved) {
                 char status[64], url[256];
                 ogd_android_call_string_method("getUpdateStatusText", status, sizeof(status));

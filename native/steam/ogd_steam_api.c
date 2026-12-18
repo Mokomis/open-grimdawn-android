@@ -1,5 +1,6 @@
 /* Isolated Steamworks API (steam_api.dll) HLE stubs for the Steam Edition build. */
 #include "rt.h"
+#include "../runtime/ogd_fast_matmul.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -560,3 +561,5 @@ void __wrap_f_101631A0(X86Ctx *ctx)
     }
     __real_f_101631A0(ctx);
 }
+
+void __wrap_f_1004E940(X86Ctx *ctx) { ogd_matmul4x4_fast(ctx); }

@@ -3,6 +3,7 @@
  * invoke these directly while cold branches can still delegate to __real_*.
  */
 #include "rt.h"
+#include "ogd_fast_matmul.h"
 #include <arm_neon.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -174,6 +175,8 @@ void __wrap_f_1021E5D0(X86Ctx *ctx)
     ctx->eax = (ctx->eax & ~0xFFu) | 1u;
     ctx->esp += 4u;
 }
+
+void __wrap_f_1004DA80(X86Ctx *ctx) { ogd_matmul4x4_fast(ctx); }
 
 /* __thiscall void TouchFrameTimestamp(ecx = obj) */
 void __wrap_f_10164840(X86Ctx *ctx)
