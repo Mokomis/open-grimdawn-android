@@ -12,7 +12,7 @@
 
 Android compatibility runtime and native Vulkan renderer for **Grim Dawn**, built with static x86-to-ARM64 binary translation, a native Direct3D 11 → Vulkan 1.1/1.2/1.3 graphics backend, XInput gamepad & virtual mouse controls, an in-game Dear ImGui settings overlay, custom UI font support, and POSIX LAN multiplayer.
 
-> **Legal Notice:** Open Grim Dawn contains **zero** copyrighted Grim Dawn assets, databases, shaders, audio, or executables. You must supply your own legitimately owned PC copy of Grim Dawn (**Steam or GOG**, patched to **`v1.3`**).
+> **Legal Notice:** Open Grim Dawn contains **zero** copyrighted Grim Dawn assets, databases, shaders, audio, or executables. You must supply your own legitimately owned PC copy of Grim Dawn (**Steam or GOG**, patched to **`v1.3.1.2`**).
 >
 > **Interested in how the port works under the hood?** Jump down to [Technical Deep Dive: Engine & Translation Architecture](#technical-deep-dive-engine--translation-architecture) or read [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -45,7 +45,7 @@ Open Grim Dawn has been developed and extensively verified live on:
 - **AYN Odin 3 Portal** — Qualcomm Snapdragon 8 Elite / Adreno 830 (`1920×1080` 120 Hz OLED, Android 15 / API 35, Vulkan 1.3)
 
 ![Gameplay on AYN Odin 3 Portal](docs/screenshots/gameplay_crucible.png)
-*In-game Crucible session running on AYN Odin 3 Portal with OLED grading, crisp Atkinson Hyperlegible font, and top-left `Menu [L3+R3]` pill.*
+*In-game Devil's Crossing session (`v1.3.1.2`) running on AYN Odin 3 Portal with OLED Rich grading, `0.70×` 1080p UI scale, and top-left `Menu [L3+R3]` pill.*
 
 ### Measured Performance (AYN Odin 3 Portal)
 - **In-Game (Everything Maxed Out, `100% Native 1920×1080`, `OLED Rich`, `Uncapped / 120 Hz` `FIFO`):**
@@ -70,8 +70,8 @@ Open Grim Dawn has been developed and extensively verified live on:
 
 Both **Steam** and **GOG** PC installations work directly — no Steam client or Steam DRM is required on Android.
 
-### Required: Base Game Patched to Latest `v1.3`
-- Because Open Grim Dawn translates the `v1.3` 32-bit PC binaries (`Grim Dawn.exe`, `Engine.dll`, `Game.dll`, `Direct3D11.dll`, `DirectInput.dll`, `DS8Sound.dll`), your Steam or GOG installation on PC **must be patched to the latest `v1.3` release** before copying files.
+### Required: Base Game Patched to `v1.3.1.2`
+- Because Open Grim Dawn translates the `v1.3.1.2` 32-bit PC binaries (`Grim Dawn.exe`, `Engine.dll`, `Game.dll`, `Direct3D11.dll`, `DirectInput.dll`, `DS8Sound.dll`), your Steam or GOG installation on PC **must be patched to `v1.3.1.2`** before copying files. Steam and GOG binaries are translated into separate native libraries (`libgrimdawn_steam.so` and `libgrimdawn.so`) and kept in isolated app folders so files are never mixed.
 - Always select the **root `Grim Dawn/` folder** containing the 32-bit binaries and `database/` — **do not** select `x64/`.
 - **No expansions or DLC are required** to play; only the patched base game is mandatory.
 
@@ -84,16 +84,16 @@ Any expansions or DLCs you own can be imported inside your main PC folder, from 
 | **Crucible DLC** *(Optional)* | `mods/survivalmode/`, `survivalmode1/`, `survivalmode2/`, `survivalmode3/` | Supports Base (`SurvivalMode.arz`), AoM (`SurvivalMode1.arz`), FG (`SurvivalMode2.arz`), and FoA (`SurvivalMode3.arz`) tiers |
 | **Ashes of Malmouth** *(Optional)* | `gdx1/` | Importable with full PC folder or standalone `gdx1` folder |
 | **Forgotten Gods** *(Optional)* | `gdx2/` | Importable with full PC folder or standalone `gdx2` folder |
-| **Fangs of Asterkarn** *(Optional)* | `gdx3/` | Requires `v1.3` base game patch |
+| **Fangs of Asterkarn** *(Optional)* | `gdx3/` | Requires `v1.3.1.2` base game patch |
 | **Other Content DLCs** *(Optional)* | `dlc/`, root `*.dlc` | Copied automatically when present in full/bundle folders |
 | **Community Mods** *(Optional)* | `mods/<modname>/` | Loaded via **Custom Game** inside Grim Dawn *(`.arz` / `.arc` / Lua script mods)* |
-| **Loyalist Packs 1–4 & Backer Medals** | Bundled inside base `v1.3` archives | All meshes, textures, icons, and DBR records ship inside `database.arz` & `resources/*.arc`. Because Android has no Steam client to verify cosmetic DLC ownership, **transferring a PC save where you have already claimed those items is the only way to use Loyalist Packs 1–4 and Backer Medals on Android** (Crucible and `gdx1–gdx3` work directly from their imported folders without needing a save transfer). Claim them on PC first, then bring your `save/` over via **Import Saves (Restore)**. |
+| **Loyalist Packs 1–4 & Backer Medals** | Bundled inside base `v1.3.1.2` archives | All meshes, textures, icons, and DBR records ship inside `database.arz` & `resources/*.arc`. Because Android has no Steam client to verify cosmetic DLC ownership, **transferring a PC save where you have already claimed those items is the only way to use Loyalist Packs 1–4 and Backer Medals on Android** (Crucible and `gdx1–gdx3` work directly from their imported folders without needing a save transfer). Claim them on PC first, then bring your `save/` over via **Import Saves (Restore)**. |
 | **Grim Dawn Soundtrack** | `Grim Dawn Soundtrack/` | Standalone audio albums; optional and not needed by the game engine |
 
 ### Mod Compatibility (What Works & What Doesn't)
 
 - **Mods That Work (`mods/<modname>/` & `settings/text_en/`):**
-  - Standard Grim Dawn mods built strictly out of game data — `.arz` databases, `.arc` asset archives, custom maps, textures, audio, text overrides, and **Lua 5.1** scripts (launched via **Custom Game**), provided the mod supports Grim Dawn `v1.3`.
+  - Standard Grim Dawn mods built strictly out of game data — `.arz` databases, `.arc` asset archives, custom maps, textures, audio, text overrides, and **Lua 5.1** scripts (launched via **Custom Game**), provided the mod supports Grim Dawn `v1.3.1.2`.
   - Examples of supported mod types: total conversions & mastery packs (**Reign of Terror**, **Dawn of Masteries**, **Grimarillion**), balance/drop mods (**Smash N Grab**), text/UI color overrides (**Rainbow Filter** via `settings/text_en/`), custom campaigns, and community translations.
 - **Mods & External Tools That Will NOT Work on Android:**
   - Any Windows `.exe` launcher, `.dll` injector, x86/x64 runtime memory patcher, or DirectX overlay hook — Open Grim Dawn runs as a statically translated native ARM64 Android app, not a Windows x86/x64 process.
@@ -104,18 +104,20 @@ Any expansions or DLCs you own can be imported inside your main PC folder, from 
 
 ## Installation, Storage & Save Management
 
-Open Grim Dawn keeps **everything inside one single app-owned directory** (`Android/data/org.opengrimdawn.android/files/` on your chosen drive) for simple setup and clean one-tap removal:
+Open Grim Dawn keeps **Steam** (`.../files/steam/`) and **GOG** (`.../files/gog/`) cleanly separated inside `Android/data/org.opengrimdawn.android/files/` on your chosen drive for simple setup and one-tap removal:
 
-1. Update Grim Dawn on PC (Steam or GOG) to the **latest `v1.3` build**, then copy the root `Grim Dawn` folder (and any standalone DLC folders) to your device or microSD card.
-2. Install the Open Grim Dawn APK and launch it.
-3. Under **Install Location**, pick either:
-   - **Internal Storage** (`.../Android/data/org.opengrimdawn.android/files`)
-   - **SD Card** *(automatically detected when a microSD card is inserted)*
-4. Tap **Import PC Folder (Steam / GOG / DLC)** and select your Grim Dawn folder (or a standalone expansion / `Crucible/` folder). The installer automatically copies game archives, DLCs, and mods, and **rebases the 6 required 32-bit binaries into `rebased/` on-device** — no PC helper script needed.
-5. **Save Backup & Restore:** Because Android deletes `Android/data/...` folders when an app is uninstalled, use **Export Saves (Backup)** in the Setup screen to back up your `save/` folder to `OpenGrimDawn-Saves/` anywhere on your phone or SD card, and **Import Saves (Restore)** whenever reinstalling or migrating between Internal Storage and SD Card.
+1. Update Grim Dawn on PC (Steam or GOG) to **`v1.3.1.2`**, then copy the root `Grim Dawn` folder (and any standalone DLC folders) to your device or microSD card.
+2. Install the Open Grim Dawn APK and launch it to start the **6-Step Setup Wizard**:
+   - **Step 1 — Choose Game Edition:** Pick **GOG (`v1.3.1.2`)** or **STEAM (`v1.3.1.2` 32-bit)** so the installer targets the matching edition runtime and isolated folder.
+   - **Step 2 — Install Location:** Pick **Internal Storage** (`.../Android/data/org.opengrimdawn.android/files`) or **SD Card** *(automatically detected when a microSD card is inserted)*.
+   - **Step 3 — Game Files, DLC & Saves:** Select your Grim Dawn PC folder, optional standalone DLC folders, and optional save backup import — no PC helper script needed (`rebased/` is generated on-device).
+   - **Step 4 — Vulkan Driver & GPU Compatibility:** Uses **System Default** or imports/downloads **Turnip / AdrenoTools** drivers, and automatically detects ARM Mali GPUs to offer safe defaults.
+   - **Step 5 — UI Scale & Shaders:** Sets the 1080p handheld UI Scale (`Standard 0.5x`, `Large 0.60x`, or `Extra Large 0.70x Recommended` so inventory and bottom bars never clip) and shader precompilation.
+   - **Step 6 — Review & Install:** Copies archives, rebases binaries, applies saves/drivers, and launches directly.
+3. **Save Backup & Restore:** Because Android deletes `Android/data/...` folders when an app is uninstalled, use **Export Saves (Backup)** in **Manage Install** to back up your `save/` folder anywhere on your device or SD card, and **Import Saves (Restore)** whenever reinstalling or switching editions/storage.
 
 ![Setup & DLC Installer](docs/screenshots/setup_installer.png)
-*Setup screen showing Internal Storage / SD Card selector, expansion & Crucible tier checklist, one-tap Save Backup/Restore, and Crash Report access.*
+*6-Step Setup Wizard letting you choose between separate GOG and Steam `v1.3.1.2` installations, manage existing installs, and open Crash / Diagnostic logs.*
 
 ---
 
@@ -129,13 +131,14 @@ The menu works seamlessly with **controller navigation (Left Stick / D-Pad / `A`
 
 | Tab | What's Inside |
 |---|---|
-| **Graphics** | **Quick Performance Presets** (`Low (Budget)`, `Medium (Balanced)`, `High (Odin 3 / Flagship)`), **UI Font** selector, **Upscaler**, **3D Render Scale**, **Dynamic Resolution Scaling**, **OLED Grading Mode**, **FPS Cap**, **Swapchain Present Mode**, and **Mali Software BC / Half-Res Texture** controls |
-| **Camera & Input** | **Camera & Dash Smoothing** (`Off`, `Standard`, `Extra Smooth`), **Virtual Mouse Mode (`R3`)** toggle, and an in-game **Controller Shortcuts** cheat sheet |
-| **Audio** | Real-time sliders for **Dialogue Boost** (`1.0×` – `3.0×`), **Ambient Ducking Floor** (`15%` – `100%`), and **3D Distance Rolloff** (`0.5×` – `2.5×`) |
-| **System & DLC** | Live **GPU / Frame Rate / Draws-per-Frame / Texture Mode / Swapchain** telemetry, installed status for Base Game, all 4 Crucible tiers (`Base + AoM + FG + FoA`), and expansions (`gdx1–gdx3`), plus shortcuts to **Manage / Install Files**, **Crash / Diagnostic Report**, and **Save `scaling.ini`** |
+| **Graphics** | **Quick Performance Presets** (`Low (Budget)`, `Medium (Balanced)`, `High (Odin 3 / Flagship)`), **UI Font** selector, **Upscaler**, **OLED Grading Mode**, **Anisotropic Filtering** (`8x`/`16x Forced`), **3D Scene Sharpening (RCAS)**, **2x High-Res Shadows**, **FPS Cap**, **Swapchain Present Mode**, and **Mali Software BC / Half-Res Texture** toggles |
+| **Camera & Input** | **Camera & Dash Smoothing** (`Off`, `Standard`, `Extra Smooth`), **Virtual Mouse Mode (`R3`)** toggle, **Controller Rumble / Haptics** (`Off`, `Hits Only`, `Combat & Actions`, `Low`/`Medium`/`High` strength, `Test Rumble`), and **Controller Shortcuts** reference |
+| **Audio** | **Sound Profile** presets (`Original`, `Handheld`, `Headphones`, `Night`), plus real-time sliders for **Dialogue Boost** (`1.0×` – `3.0×`), **Ambient Ducking Floor** (`15%` – `100%`), and **3D Distance Rolloff** (`0.5×` – `2.5×`) |
+| **Driver** | Active Vulkan driver info (**System Default** vs custom **AdrenoTools / Turnip** driver), one-tap **Download Latest Turnip**, **Import `.zip`**, **Apply & Restart**, and **Shader Cache & Precompilation** controls |
+| **System & DLC** | Live **GPU / Frame Rate / Draws-per-Frame / Texture Mode / Swapchain** telemetry, installed status for Base Game, Crucible, and expansions (`gdx1–gdx3`), plus shortcuts to **Manage / Install Files**, **Crash / Diagnostic Report**, and **Save `scaling.ini`** |
 
 ![In-Game Dear ImGui Settings Overlay](docs/screenshots/imgui_settings.png)
-*Dear ImGui overlay (`L3 + R3`) showing Performance Presets, UI Font switcher, Upscalers, 3D Render Scale, OLED Grading, and Present Mode controls.*
+*Dear ImGui overlay (`L3 + R3`) showing the Camera & Input tab with Camera & Dash Smoothing, Virtual Mouse toggle, pure combat/action Controller Rumble controls, and Controller Shortcuts.*
 
 ---
 
@@ -152,9 +155,10 @@ Because Grim Dawn's legacy Direct3D 11 engine is often **CPU / draw-call bound**
 | **NPU QuickSRNet** | Neural network super-resolution pass (`ONNX` / NPU-assisted) | High-frequency texture reconstruction on supported hardware | Highest compute/memory overhead and latency; **skip on budget/Mali devices** and stick to SGSR v1 or FSR 1.0 |
 
 ### Companion Graphics Toggles
-- **3D Render Scale (`100% Native`, `83% Balanced`, `67% Performance`, `50% Ultra Perf`):** Reduces 3D scene resolution while keeping HUD/menus crisp at native resolution. *(Grim Dawn UI stays sharp even at 50–67% 3D scale.)*
-- **Dynamic Resolution Scaling:** Automatically trims 3D scale under heavy combat particle/crowd spikes to protect your target FPS.
+- **3D Render Scale:** Currently locked at **`100% Native`** for visual stability across custom drivers and post-processing passes.
 - **OLED Grading Mode (`Off`, `OLED Rich`, `Filmic ACES`):** Eliminates dark-zone banding and deepens blacks for OLED displays like the Odin 3 Portal.
+- **Anisotropic Filtering (`Game Default`, `8x Forced`, `16x Forced`) & RCAS Sharpening:** Crisp ground and foliage detail on native 1080p OLED panels.
+- **2x High-Res Shadows:** Doubles shadow map resolution cleanly on capable GPUs.
 - **Swapchain Present Mode:**
   - **`FIFO (Standard VSync)` *(Recommended)*:** Consistent frame pacing, lowest battery heat, tear-free.
   - **`Mailbox (Low Latency)`:** Cuts input latency at high refresh rates when FPS stays below/above cap, at higher power draw.
@@ -166,10 +170,13 @@ Because Grim Dawn's legacy Direct3D 11 engine is often **CPU / draw-call bound**
 
 Beyond getting Grim Dawn running cleanly on ARM64 Vulkan, Open Grim Dawn includes several quality-of-life improvements tailored specifically for handhelds and phones:
 
-- **Controller-First Polish:** Full XInput support plus smooth analog **Camera & Dash Smoothing**, usable **Skills / Mastery tree & Inventory navigation**, selectable **NPC dialogue options**, **Virtual Mouse (`R3`)** toggle with automatic cursor parking, and quick controller hints.
+- **Combat & Action Controller Rumble / Haptics:** Game-event symbol hooks drive dual-motor Android `VibratorManager` / controller haptics exclusively on combat hits to/from your character, crits, evades, and heavy skill shakes — never triggered by ambient audio or music.
+- **Custom Vulkan Driver Manager & Shader Precompilation:** Built-in **Driver** tab supports **System Default** or **AdrenoTools / Turnip** `.zip` drivers with one-tap download, import, and startup pipeline precompilation.
+- **Separate GOG & Steam `v1.3.1.2` Editions:** Clean 6-step Setup Wizard keeps GOG and Steam binaries, saves, and shader caches isolated in separate folders.
+- **Controller-First & Text Input Polish:** Full XInput support, **Camera & Dash Smoothing**, usable **Skills / Mastery tree & Inventory navigation**, **Virtual Mouse (`R3`)** with cursor parking, native Android keyboard popup for in-game text fields, and a **`0.70×`** 1080p UI scale preset so inventory and bottom HUD bars fit cleanly without clipping.
 - **Readable UI Fonts (Optional, SIL OFL):** Switch live between Grim Dawn's default font and four high-legibility open-source fonts (`Alegreya Sans`, `Atkinson Hyperlegible`, `Inter`, `Lexend`) tuned individually so item tooltips, skill trees, and HUD numbers stay readable on small screens without overflowing UI panels.
-- **Spatial Audio Rebalancing:** Dedicated **Dialogue Boost**, **Ambient Ducking** during NPC speech, and **3D Rolloff** sliders keep voice lines clear over loud Crucible/water ambience.
-- **OLED Enhancement & Sharpening:** Debanded dark tones, contrast grading, and crisp mip sampling tailored for handheld OLED panels.
+- **Spatial Audio Rebalancing:** Dedicated **Sound Profile** presets plus **Dialogue Boost**, **Ambient Ducking** during NPC speech, and **3D Rolloff** sliders keep voice lines clear over loud combat or water ambience.
+- **OLED Enhancement & Sharpening:** Debanded dark tones, contrast grading, RCAS sharpening, and forced anisotropic filtering tailored for handheld OLED panels.
 - **All-in-One Android Storage & Save Manager:** Supports Internal Storage and removable SD Cards inside a single app folder, on-device PE32 rebasing, plus one-tap **Export / Import Saves**.
 - **Lifecycle & Cutout Polish:** Native pause/background/sleep audio muting (`APP_CMD_PAUSE` / `TERM_WINDOW` / `LOST_FOCUS`), Android game-mode metadata (`android:isGame="true"`), edge-to-edge `shortEdges` display cutout support, and an Android Adaptive Icon.
 
@@ -238,7 +245,7 @@ Open Grim Dawn includes a native POSIX Winsock (`ws2_32` / `wsock32` / `iphlpapi
 
 ## Troubleshooting & Known Limitations
 
-- **Crash right at startup / black screen after import:** Make sure your PC copy is patched to **`v1.3`** and that you selected the **root `Grim Dawn/` folder** (not `x64/`). Look inside `<game_root>/rebased/` to verify the 6 rebased PE files exist.
+- **Crash right at startup / black screen after import:** Make sure your PC copy is patched to **`v1.3.1.2`**, that you chose the matching **GOG** or **STEAM** edition in the Setup Wizard, and that you selected the **root `Grim Dawn/` folder** (not `x64/`). Look inside `<game_root>/rebased/` to verify the 6 rebased PE files exist.
 - **Loyalist Pack items & Backer Medals missing at Kory the Keeper:** Because Android has no Steam client to verify cosmetic DLC ownership, packs gated by Steam entitlement cannot be claimed directly in-game on Android. **Transferring a PC save that already claimed those items is the only way to use Loyalist Packs 1–4 and Backer Medals** (use **Import Saves (Restore)** in Setup; Crucible and `gdx1–gdx3` work normally without this).
 - **Low FPS or Stuttering on Mid-Range / Mali Devices:** Open `L3 + R3` → **Graphics**, pick **Low (Budget)**, enable **Half-Res Software BC Textures** (if on Mali), and set **FPS Cap** to `30` or `40`.
 - **Upgrading / Reinstalling Without Losing Saves:** Always tap **Export Saves (Backup)** in the Setup screen before uninstalling Android apps, because Android clears `Android/data/org.opengrimdawn.android/files/` on uninstall.
@@ -256,10 +263,11 @@ Open Grim Dawn includes a native POSIX Winsock (`ws2_32` / `wsock32` / `iphlpapi
 ### Build Native Library & APK
 
 ```bash
-# 1. Build universal ARMv8-A libgrimdawn.so
+# 1. Build universal ARMv8-A native libraries (GOG + Steam)
 python3 tools/build_android_so.py
+python3 tools/build_android_so.py --edition steam
 
-# 2. Build debug-signed, 16 KB page-aligned APK
+# 2. Build debug-signed, 16 KB page-aligned dual-edition APK
 python3 tools/build_apk.py --debug-sign
 ```
 
@@ -291,7 +299,7 @@ python3 tools/build_apk.py \
 
 ## Technical Deep Dive: Engine & Translation Architecture
 
-Rather than running Grim Dawn inside an emulator or Wine container, Open Grim Dawn **statically translates** the 32-bit x86 game binaries to native **ARM64 C** and runs them directly against a purpose-built native Vulkan and Android host runtime inside `libgrimdawn.so`.
+Rather than running Grim Dawn inside an emulator or Wine container, Open Grim Dawn **statically translates** the 32-bit x86 game binaries to native **ARM64 C** and runs them directly against a purpose-built native Vulkan and Android host runtime inside dual edition libraries (`libgrimdawn.so` for GOG and `libgrimdawn_steam.so` for Steam).
 
 ### 1. Static x86-to-ARM64 Translation & Guest Memory Layout
 Grim Dawn cleanly isolates all graphics, input, and audio calls inside three thin hardware plugin DLLs (`Direct3D11.dll`, `DirectInput.dll`, `DS8Sound.dll`), leaving `Grim Dawn.exe`, `Engine.dll`, and `Game.dll` with zero direct DX/audio OS dependencies. At launch, all 6 32-bit PE32 modules are mapped at non-overlapping guest base addresses (`OgdPeRebaser.java` applies `HIGHLOW` base relocations directly on-device during PC import):
@@ -310,7 +318,7 @@ Grim Dawn cleanly isolates all graphics, input, and audio calls inside three thi
 
 ### 2. Direct3D 11 → Vulkan 1.1/1.2/1.3 Renderer (`native/vulkan/`, `native/runtime/oa_dxbc.c`)
 - **DXBC → SPIR-V Translation & Precompiled Shaders:** Converts Grim Dawn's `vs_5_0`/`ps_5_0` DXBC bytecode from `Shaders.arc` into Vulkan SPIR-V at runtime and serves precompiled internal D3D shaders (`Simple`, `Internal`, `Textured`, `Colored`, `DSResolve`) via `d3dcompiler_43.dll` HLE without needing an HLSL compiler on Android.
-- **Vulkan Dynamic Rendering & Fallbacks:** Supports Vulkan 1.3 core dynamic rendering with automatic fallback to `VK_KHR_dynamic_rendering`, `VK_EXT_extended_dynamic_state`, and `D32_SFLOAT` depth formats on Vulkan 1.1/1.2 drivers.
+- **Vulkan Dynamic Rendering, Drivers & Fallbacks:** Supports Vulkan 1.3 core dynamic rendering with automatic fallback to `VK_KHR_dynamic_rendering`, `VK_EXT_extended_dynamic_state`, and `D32_SFLOAT` depth formats on Vulkan 1.1/1.2 drivers, plus optional **AdrenoTools / Turnip** driver loading (`libadrenotools_hook.so`) and per-driver Vulkan pipeline cache / shader recipe precompilation (`shader-recipes-v1.bin`).
 - **Mali-Safe Texture Pipeline:** Detects hardware `textureCompressionBC` support; when missing (or forced via `scaling.ini`), `oa_vk_bc_decode.inc` decodes BC1–BC5 blocks to `RGBA8` in software (with optional mip-0 skip via `sw_bc_half_res` for `4×` less RAM).
 - **Post-Processing & Overlay:** Runs optional 3D render scaling (`SGSR v1/v2`, `FSR 1.0`, `NPU QuickSRNet`), `OLED` debanding/tonemapping, swapchain `FIFO`/`Mailbox` pacing, and renders the **Dear ImGui** overlay (`oa_imgui_vk.inc`) natively into the final swapchain pass.
 
@@ -319,7 +327,7 @@ Grim Dawn cleanly isolates all graphics, input, and audio calls inside three thi
 - **DirectSound8 Software Mixer (`ogd_dsound.c` → AAudio):** Preserves guest `DS8SoundSystem` and Ogg streaming threads, mixing 16-bit PCM buffers at 48 kHz with live **Dialogue Boost**, **Ambient Ducking** during speech, **3D Distance Rolloff**, and automatic zero-latency muting on Android pause/background/sleep.
 - **Native Lua 5.1.5 Bridge (`ogd_lua51.c`):** Runs native ARM64 PUC-Rio Lua 5.1.5 with `X86Ctx` CFunction trampolines so UI/quest/mod scripts execute at full native speed.
 - **POSIX LAN Networking (`ogd_winsock.c`):** Maps `ws2_32.dll` / `wsock32.dll` / `iphlpapi.dll` to real Android POSIX sockets (`getifaddrs` interface discovery + `ISteamMatchmakingServerListResponse` refresh dispatch) for local Wi-Fi LAN & Direct IP play without Steamworks.
-- **UI Fonts & Input (`ogd_gdi_font.inc`, `ogd_android_main.c`):** Intercepts Grim Dawn's `.fnt` (`FNTD`) bitmap font generator with `stb_truetype` rasterization of bundled SIL OFL `.ttf` fonts, and translates Android gamepad/touch events into `XInput`, `DInput`, Skill Tree D-pad pulses, `Camera & Dash Smoothing`, and the `R3` Virtual Mouse cursor.
+- **UI Fonts, Input & Combat Haptics (`ogd_gdi_font.inc`, `ogd_android_main.c`):** Intercepts Grim Dawn's `.fnt` (`FNTD`) bitmap font generator with `stb_truetype` rasterization of bundled SIL OFL `.ttf` fonts, bridges Android text dialogs cleanly into guest edit boxes, translates gamepad/touch events into `XInput`, `DInput`, Skill Tree D-pad navigation, `Camera & Dash Smoothing`, and the `R3` Virtual Mouse cursor, and dispatches combat/action rumble via `rt_hook_export` symbol hooks to Android's `VibratorManager`.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete module import/export tables and early analysis breakdown.
 
