@@ -111,7 +111,6 @@ typedef struct RtThread {
     uint32_t last_error;
     volatile uint32_t last_target, last_ret, in_hle; /* diagnostics: last dispatch; inside an HLE call */
     X86Resume *resume_top;   /* innermost live frame with EH resume points */
-    void *dcache;            /* dispatch cache (rt_core.c) */
     uint32_t host_tid;       /* host thread id (profiler) */
     struct { uint32_t thunk, esp, ret, eax_after; } hle_ring[64]; /* this thread's last HLE calls */
     uint32_t hle_pos;

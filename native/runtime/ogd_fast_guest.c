@@ -4,6 +4,7 @@
  */
 #include "rt.h"
 #include "ogd_fast_matmul.h"
+#include "ogd_fast_engine.h"
 #include <arm_neon.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -12,6 +13,8 @@
 #include <time.h>
 
 void __real_f_10164840(X86Ctx *ctx);
+void __real_f_100B5B90(X86Ctx *ctx);
+void f_100D2480(X86Ctx *ctx);
 void f_10215F10(X86Ctx *ctx);
 #ifdef __APPLE__
 #define __wrap_f_1021E5D0 f_1021E5D0
@@ -145,66 +148,25 @@ void ogd_fast_100A5AF0(X86Ctx *ctx)
 }
 
 /* __fastcall bool AABBvsFrustum(ecx = float aabb[6], edx = Frustum *f) */
-void __wrap_f_1021E5D0(X86Ctx *ctx)
-{
-    const float *aabb = (const float *)rt_ptr(ctx->ecx);
-    uint32_t frustum = ctx->edx;
-    uint32_t n = ld32(frustum);
-    if (!n) {
-        ctx->eax &= ~0xFFu;
-        ctx->esp += 4u;
-        return;
-    }
-
-    float cx = aabb[0], cy = aabb[1], cz = aabb[2];
-    float hx = aabb[3], hy = aabb[4], hz = aabb[5];
-    const float *p = (const float *)rt_ptr(frustum + 4u);
-
-    for (uint32_t i = 0; i < n; ++i, p += 4) {
-        float nx = p[0], ny = p[1], nz = p[2], d = p[3];
-        float px = (nx < 0.0f) ? (cx - hx) : (cx + hx);
-        float py = (ny < 0.0f) ? (cy - hy) : (cy + hy);
-        float pz = (nz < 0.0f) ? (cz - hz) : (cz + hz);
-        if (px * nx + py * ny + pz * nz + d < 0.0f) {
-            ctx->eax &= ~0xFFu;
-            ctx->esp += 4u;
-            return;
-        }
-    }
-
-    ctx->eax = (ctx->eax & ~0xFFu) | 1u;
-    ctx->esp += 4u;
-}
+void __wrap_f_1021E5D0(X86Ctx *ctx) { ogd_fast_aabb_vs_frustum(ctx); }
 
 void __wrap_f_1004DA80(X86Ctx *ctx) { ogd_matmul4x4_fast(ctx); }
 
 /* __thiscall void TouchFrameTimestamp(ecx = obj) */
 void __wrap_f_10164840(X86Ctx *ctx)
 {
-    uint32_t esi = ctx->ecx;
-    if (__builtin_expect(esi < 0x10000u || esi == 0xFFFFFFFFu, 0)) {
-        ctx->eax = 0u;
-        ctx->esp += 4u;
-        return;
-    }
-    if (ld32(esi + 0x2Cu) == 2u) {
-        uint32_t frame = ld32(ld32(0x1036248Cu) + 0x42Cu);
-        st32(esi + 0x34u, frame);
-        st32(esi + 0x38u, frame);
-        uint32_t st = ld32(esi + 0x58u);
-        if (st == 0u || st == 4u) {
-            ctx->eax = st;
-            ctx->esp += 4u;
-            return;
-        }
-        uint32_t age = frame - ld32(esi + 0x54u);
-        if (age <= 0x3Cu) {
-            ctx->eax = age;
-            ctx->esp += 4u;
-            return;
-        }
-    }
-    __real_f_10164840(ctx);
+    ogd_fast_touch_frame_timestamp(ctx, 0x1036248Cu, __real_f_10164840);
+}
+
+void __wrap_f_100D3F50(X86Ctx *ctx) { ogd_fast_hash_map_uint32_find(ctx); }
+void __wrap_f_100D4660(X86Ctx *ctx) { ogd_fast_shader_set_param(ctx, 10u, 16u, 4u); }
+void __wrap_f_100D4A20(X86Ctx *ctx) { ogd_fast_shader_set_param(ctx, 4u, 64u, 64u); }
+void __wrap_f_100D4AF0(X86Ctx *ctx) { ogd_fast_shader_set_param(ctx, 7u, 4u, 4u); }
+void __wrap_f_100D1D60(X86Ctx *ctx) { ogd_fast_shader_end(ctx, f_100D2480, 0x100D1E0Fu); }
+void __wrap_f_100B5B90(X86Ctx *ctx)
+{
+    ogd_fast_get_param_float_ts(ctx, 0x103620E8u, 0x10363F2Cu, 0x10363F30u,
+                                0x1036248Cu, 0x100B5C12u, __real_f_100B5B90, __real_f_10164840);
 }
 
 /* __thiscall uint32_t hash_map_uint32_find(ecx = map, out_ptr, key_ptr) */

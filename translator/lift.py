@@ -120,19 +120,35 @@ FONT_PAGE = 0x00E75A50
 
 
 def ebp_frame(insns, entry):
-    """True when the function sets up an ebp frame (push ebp; mov ebp, esp) and never writes ebp
-    otherwise: then ebp-based operands address this thread's stack."""
+    """True when the function sets up an ebp frame (either push ebp; mov ebp, esp or MSVC's
+    stack-aligned prologue ending in mov ebp, esp) and never writes ebp afterwards: then
+    ebp-based operands address this thread's stack."""
     def norm(t):
         return " ".join(t.replace("\t", " ").split()).lower()
-    first = insns.get(entry)
-    if not first or norm(first[1]) != "push ebp":
-        return False
-    second = insns.get(entry + first[0])
-    if not second or norm(second[1]) != "mov ebp, esp":
+    prologue_vas = set()
+    va = entry
+    setup_va = None
+    for step in range(12):
+        item = insns.get(va)
+        if not item:
+            break
+        n, txt, kind, tgt = item
+        t = norm(txt)
+        prologue_vas.add(va)
+        if step == 1 and norm(insns[entry][1]) == "push ebp" and t == "mov ebp, esp":
+            setup_va = va
+            break
+        if step >= 2 and t == "mov ebp, esp" and norm(insns[entry][1]) == "push ebx":
+            setup_va = va
+            break
+        if kind != X.K_NEXT and step > 0:
+            break
+        va += n
+    if setup_va is None:
         return False
     for va, (n, txt, kind, tgt) in insns.items():
         t = norm(txt)
-        if va == entry + first[0] or t in ("pop ebp", "leave", "push ebp"):
+        if va in prologue_vas or t in ("pop ebp", "leave", "push ebp"):
             continue
         mnem, _, ops = t.partition(" ")
         dst = ops.split(",")[0].strip()
@@ -145,11 +161,13 @@ def ebp_frame(insns, entry):
 
 STACK_LDST = re.compile(r"\b(ld|st)(8|16|32|64|f|d)\(\(uint32_t\)\((esp|ebp)\b")
 STACK_LDST_BARE = re.compile(r"\b(ld|st)(8|16|32|64)\((esp)(?=[,)])")
+FS_LDST = re.compile(r"\b(ld|st)(8|16|32|64)\(\(uint32_t\)\(ctx->fs_base\b")
+CONST_LD = re.compile(r"\bld(8|16|32|64)\(\(uint32_t\)\((0x[0-9A-Fa-f]+)u\)\)")
 
 
-def stack_accesses(body, framed):
-    """Memory operands on the stack (esp-based; ebp-based in an ebp frame) use the unordered
-    lds*/sts* helpers of x86rt.h: the stack belongs to one thread, TSO ordering is not needed."""
+def stack_accesses(body, framed, ro_ranges=()):
+    """Memory operands on the stack (esp-based; ebp-based in an ebp frame), TEB (fs_base),
+    and constant loads from immutable read-only PE sections use unordered lds*/sts* helpers."""
     def sub(m):
         if m.group(3) == "ebp" and not framed:
             return m.group(0)
@@ -157,7 +175,17 @@ def stack_accesses(body, framed):
             return m.group(0)  # std_ is spelled differently; leave it ordered
         return f"{m.group(1)}s{m.group(2)}((uint32_t)({m.group(3)}"
     body = STACK_LDST.sub(sub, body)
-    return STACK_LDST_BARE.sub(lambda m: f"{m.group(1)}s{m.group(2)}({m.group(3)}", body)
+    body = STACK_LDST_BARE.sub(lambda m: f"{m.group(1)}s{m.group(2)}({m.group(3)}", body)
+    body = FS_LDST.sub(lambda m: f"{m.group(1)}s{m.group(2)}((uint32_t)(ctx->fs_base", body)
+    if ro_ranges:
+        def sub_ro(m):
+            a = int(m.group(2), 16)
+            for lo, hi in ro_ranges:
+                if lo <= a < hi:
+                    return f"lds{m.group(1)}((uint32_t)({m.group(2)}u))"
+            return m.group(0)
+        body = CONST_LD.sub(sub_ro, body)
+    return body
 
 
 class FnLifter:
@@ -346,7 +374,7 @@ class FnLifter:
                 kind == X.K_CALL_IAT and tgt in L.noreturn_slots)
             if not terminal and (i + 1 == len(order) or order[i + 1] != nxt):
                 self.goto_or_tail(nxt)
-        body = stack_accesses("\n".join(self.lines), ebp_frame(insns, self.entry))
+        body = stack_accesses("\n".join(self.lines), ebp_frame(insns, self.entry), getattr(L, "ro_ranges", ()))
         if resume:
             body = body.replace(" return;", " { x86_resume_pop(ctx, &rs_); return; }")
         return f"void f_{self.entry:08X}(X86Ctx *X86_RESTRICT ctx)\n{{\n{body}\n}}\n"
@@ -627,11 +655,11 @@ class FnLifter:
     def i_movss(self, ops, p):
         d, s = ops
         if d.kind == "xmm" and s.kind == "mem":
-            self.e(f"{{ X86Xmm v = {{0}}; v.u[0] = ld32({self.ea(s)}); ctx->xmm[{d.idx}] = v; }}")
+            self.e(f"{{ X86Xmm v = {{0}}; v.u[0] = X86_FP_LD32({self.ea(s)}); ctx->xmm[{d.idx}] = v; }}")
         elif d.kind == "xmm" and s.kind == "xmm":
             self.e(f"ctx->xmm[{d.idx}].u[0] = ctx->xmm[{s.idx}].u[0];")
         elif d.kind == "mem" and s.kind == "xmm":
-            self.e(f"st32({self.ea(d)}, ctx->xmm[{s.idx}].u[0]);")
+            self.e(f"X86_FP_ST32({self.ea(d)}, ctx->xmm[{s.idx}].u[0]);")
         else:
             raise Unsupported("movss form")
 
@@ -661,11 +689,11 @@ class FnLifter:
             return self._string("movsd", p)  # string instruction
         d, s = ops
         if d.kind == "xmm" and s.kind == "mem":
-            self.e(f"{{ X86Xmm v = {{0}}; v.q[0] = ld64({self.ea(s)}); ctx->xmm[{d.idx}] = v; }}")
+            self.e(f"{{ X86Xmm v = {{0}}; v.q[0] = X86_FP_LD64({self.ea(s)}); ctx->xmm[{d.idx}] = v; }}")
         elif d.kind == "xmm" and s.kind == "xmm":
             self.e(f"ctx->xmm[{d.idx}].q[0] = ctx->xmm[{s.idx}].q[0];")
         elif d.kind == "mem" and s.kind == "xmm":
-            self.e(f"st64({self.ea(d)}, ctx->xmm[{s.idx}].q[0]);")
+            self.e(f"X86_FP_ST64({self.ea(d)}, ctx->xmm[{s.idx}].q[0]);")
         else:
             raise Unsupported("movsd form")
 
@@ -1430,8 +1458,13 @@ class FnLifter:
         kind = mn[:-1]
         # Direction flag: F.df (std/cld); the step is negative when it is set.
         step = f"(F.df ? {-step & 0xFFFFFFFF}u : {step}u)"
-        if kind == "movs" and bits == 32 and p == "rep":
-            self.e("x86_rep_movsd(&esi, &edi, &ecx, F.df);")
+        if kind == "movs" and p == "rep":
+            suf = mn[-1]
+            self.e(f"x86_rep_movs{suf}(&esi, &edi, &ecx, F.df);")
+            return
+        if kind == "stos" and p == "rep":
+            suf = mn[-1]
+            self.e(f"x86_rep_stos{suf}(&edi, &ecx, eax, F.df);")
             return
         if kind == "movs":
             body = f"st{bits}(edi, ld{bits}(esi)); esi += {step}; edi += {step};"
@@ -1480,6 +1513,11 @@ class Lifter:
     def __init__(self, exe, llvm, catalog_path):
         data = open(exe, "rb").read()
         self.pe = pe = PE32(data)
+        self.ro_ranges = [
+            (pe.image_base + s.va, pe.image_base + s.va + max(s.vsize, s.raw_size))
+            for s in pe.sections
+            if not (s.chars & 0x80000000) and (s.chars & 0x40000000)
+        ]
         self.tva, self.code = pe.code_blob()
         self.dis = X.LLVMDisasm(llvm)
         self.dis.bind(self.code, self.tva)

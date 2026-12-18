@@ -153,6 +153,7 @@ static HostMutex *vm_lock;
 
 void rt_mem_init(void)
 {
+    if (getenv("ME_PC_TRACE_DLL") || getenv("ME_PC_TRACE_MOD")) x86_dispatch_slow_enabled = 1;
     void *p = host_reserve(0x100000000ull);
     if (!p) rt_fatal("cannot reserve 4 GB of guest address space");
     x86_mem_base = (uintptr_t)p;
@@ -462,15 +463,12 @@ uint32_t rt_self_last_target(void) { RtThread *t = rt_thread_self(); return t ? 
 uint32_t rt_self_last_ret(void) { RtThread *t = rt_thread_self(); return t ? t->last_ret : 0; }
 
 /* Per-thread direct-mapped cache in front of fn_hash (32K entries). */
-#define DCACHE_BITS 15
-typedef struct { uint32_t addr; X86Fn fn; } DCacheEntry;
-
 static X86Fn fn_find_cached(RtThread *t, uint32_t addr)
 {
     if (!t) return fn_find(addr);
-    DCacheEntry *c = t->dcache;
-    if (!c) c = t->dcache = calloc(1u << DCACHE_BITS, sizeof *c);
-    DCacheEntry *e = &c[(addr ^ (addr >> DCACHE_BITS)) & ((1u << DCACHE_BITS) - 1)];
+    X86DCacheEntry *c = t->ctx.dcache;
+    if (!c) c = t->ctx.dcache = calloc(1u << X86_DCACHE_BITS, sizeof *c);
+    X86DCacheEntry *e = &c[(addr ^ (addr >> X86_DCACHE_BITS)) & ((1u << X86_DCACHE_BITS) - 1u)];
     if (e->addr == addr && e->fn) return e->fn;
     X86Fn fn = fn_find(addr);
     if (fn) { e->addr = addr; e->fn = fn; }
@@ -481,6 +479,7 @@ static X86Fn fn_find_cached(RtThread *t, uint32_t addr)
 /* HLE call counts are kept only for the stall watch (ME_PC_STALL_DUMP); the ring of recent HLE
    calls is per thread. Both used to be shared atomics written by every thread on every call. */
 static int count_hle_calls;
+int x86_dispatch_slow_enabled = 0;
 static struct { uint32_t thunk, esp, ret, eax_after; } no_thread_ring[64];
 static uint32_t no_thread_pos;
 
@@ -492,12 +491,13 @@ static const char *watch_labels[8];
 static int watch_logged;
 void rt_watch_call(uint32_t addr, const char *label)
 {
+    x86_dispatch_slow_enabled = 1;
     for (uint32_t i = 0; i < watch_ncalls; i++) if (watch_calls[i] == addr) return;
     if (watch_ncalls < 8) { watch_labels[watch_ncalls] = label; watch_calls[watch_ncalls++] = addr; }
     rt_log("watching calls of %#x (%s)", addr, label);
 }
 
-void x86_dispatch(X86Ctx *ctx, uint32_t target)
+void x86_dispatch_slow(X86Ctx *ctx, uint32_t target)
 {
     /* Every guest context is the first field of its RtThread: no TLS read on this hot path. */
     RtThread *self = (RtThread *)ctx;
@@ -505,6 +505,7 @@ void x86_dispatch(X86Ctx *ctx, uint32_t target)
     if (__builtin_expect(!trace_checked, 0)) {
         trace_checked = 1;
         trace_active = (getenv("ME_PC_TRACE_DLL") != NULL || getenv("ME_PC_TRACE_MOD") != NULL);
+        if (trace_active) x86_dispatch_slow_enabled = 1;
     }
     if (__builtin_expect(!watch_ncalls && !count_hle_calls && !trace_active, 1)) {
         if (target >= RT_THUNK_BASE && target < RT_THUNK_BASE + 0x01000000u) {
@@ -517,9 +518,9 @@ void x86_dispatch(X86Ctx *ctx, uint32_t target)
                     return;
                 }
             }
-        } else if (__builtin_expect(self != NULL && self->dcache != NULL, 1)) {
-            DCacheEntry *c = (DCacheEntry *)self->dcache;
-            DCacheEntry *e = &c[(target ^ (target >> DCACHE_BITS)) & ((1u << DCACHE_BITS) - 1)];
+        } else if (__builtin_expect(self != NULL && ctx->dcache != NULL, 1)) {
+            X86DCacheEntry *c = ctx->dcache;
+            X86DCacheEntry *e = &c[(target ^ (target >> X86_DCACHE_BITS)) & ((1u << X86_DCACHE_BITS) - 1u)];
             if (__builtin_expect(e->addr == target, 1)) {
                 e->fn(ctx);
                 return;
@@ -1030,7 +1031,7 @@ static void stall_watch(void *arg)
 
 void rt_start_stall_watch(void)
 {
-    if (getenv("ME_PC_STALL_DUMP")) { count_hle_calls = 1; host_thread_start(stall_watch, NULL); }
+    if (getenv("ME_PC_STALL_DUMP")) { count_hle_calls = 1; x86_dispatch_slow_enabled = 1; host_thread_start(stall_watch, NULL); }
 }
 
 uint32_t rt_peb(void) { return peb_addr; }
@@ -1053,7 +1054,7 @@ static void thread_setup(RtThread *t, uint32_t stack_size)
     t->ctx.esp = t->stack_base + stack_size - 16;
     x87_init(&t->ctx);
     t->ctx.mxcsr = 0x1F80;
-    if (!t->dcache) t->dcache = calloc(1u << DCACHE_BITS, sizeof(DCacheEntry));
+    if (!t->ctx.dcache) t->ctx.dcache = calloc(1u << X86_DCACHE_BITS, sizeof(X86DCacheEntry));
     self_thread = t;
     t->host_tid = host_thread_id(); /* the main thread; others are bound again on their own thread */
     register_thread(t);

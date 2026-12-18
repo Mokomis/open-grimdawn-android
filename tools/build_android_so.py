@@ -87,6 +87,7 @@ def main() -> None:
     common = [
         "--target=aarch64-linux-android29",
         "-march=armv8-a", "-moutline-atomics",
+        "-flto=thin",
         "-fPIC",
         "-fno-emulated-tls",
         "-g0",
@@ -138,7 +139,7 @@ def main() -> None:
     for obj_name, src in strict_rt:
         obj = rt_dir / obj_name
         flags = common + [
-            "-O3", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
+            "-O3", "-ffp-contract=off", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-unused-function",
             "-DOGD_USE_VULKAN_BACKEND",
         ] + inc_common
         jobs.append((src, obj, flags, ()))
@@ -285,9 +286,15 @@ def main() -> None:
     rsp = out_dir / "objects.rsp"
     rsp.write_text("\n".join(f'"{o.as_posix()}"' for o in all_objs) + "\n", encoding="utf-8")
 
+    lto_cache_dir = out_dir / ("lto_cache_steam" if is_steam else "lto_cache")
+    lto_cache_dir.mkdir(parents=True, exist_ok=True)
     link_cmd = [
         str(clangxx),
         "--target=aarch64-linux-android29",
+        "-flto=thin",
+        "-fuse-ld=lld",
+        f"-Wl,--thinlto-jobs={args.jobs}",
+        f"-Wl,--thinlto-cache-dir={lto_cache_dir}",
         "-shared",
         f"@{rsp}",
         "-o", str(args.output),
@@ -299,10 +306,14 @@ def main() -> None:
         "-Wl,-u,ANativeActivity_onCreate",
     ]
     if not is_steam:
-        link_cmd.extend(["-Wl,--wrap=f_1021E5D0", "-Wl,--wrap=f_10164840", "-Wl,--wrap=f_1004DA80"])
+        link_cmd.extend(["-Wl,--wrap=f_1021E5D0", "-Wl,--wrap=f_10164840", "-Wl,--wrap=f_1004DA80",
+                         "-Wl,--wrap=f_100D1D60", "-Wl,--wrap=f_100D3F50", "-Wl,--wrap=f_100D4660",
+                         "-Wl,--wrap=f_100D4A20", "-Wl,--wrap=f_100D4AF0", "-Wl,--wrap=f_100B5B90"])
     else:
         link_cmd.extend(["-Wl,--wrap=f_004C8EF0", "-Wl,--wrap=f_004C9A80",
-                         "-Wl,--wrap=f_10222EF0", "-Wl,--wrap=f_101631A0", "-Wl,--wrap=f_1004E940"])
+                         "-Wl,--wrap=f_10222EF0", "-Wl,--wrap=f_101631A0", "-Wl,--wrap=f_1004E940",
+                         "-Wl,--wrap=f_100CDF50", "-Wl,--wrap=f_100D0140", "-Wl,--wrap=f_100D0850",
+                         "-Wl,--wrap=f_100D0C10", "-Wl,--wrap=f_100D0CE0", "-Wl,--wrap=f_100B1D70"])
     link_cmd.extend(["-lm", "-llog", "-landroid", "-laaudio", "-lz", "-ldl"])
     print(f"Linking {args.output} ({len(all_objs)} objects)...", flush=True)
     res = subprocess.run(link_cmd, capture_output=True, text=True)

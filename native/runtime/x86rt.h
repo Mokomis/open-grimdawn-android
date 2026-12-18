@@ -35,7 +35,16 @@ typedef struct X86Flags {
     int df;         /* direction flag (std/cld); 0 at every call boundary, as the ABI requires */
 } X86Flags;
 
-typedef struct X86Ctx {
+typedef struct X86Ctx X86Ctx;
+typedef void (*X86Fn)(X86Ctx *);
+
+#define X86_DCACHE_BITS 15
+typedef struct X86DCacheEntry {
+    uint32_t addr;
+    X86Fn fn;
+} X86DCacheEntry;
+
+struct X86Ctx {
     uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
     uint32_t fs_base; /* guest address of the TEB */
     /* x87: values held as double (see x87_round), physical registers st[], top of stack,
@@ -48,9 +57,8 @@ typedef struct X86Ctx {
     uint32_t eflags_id; /* Writable CPUID availability flag, independent of lazy flags. */
     uint64_t mm[8]; /* MMX, kept apart from the x87 registers (the game does not mix them) */
     X86Flags flags; /* EFLAGS across calls, only for the functions that pass them (xflags.py) */
-} X86Ctx;
-
-typedef void (*X86Fn)(X86Ctx *);
+    X86DCacheEntry *dcache; /* Per-thread 32K direct-mapped dispatch cache */
+};
 
 /* Qualifier of ctx in lifted functions (per module, build_pc_runtime.py): guest memory never aliases it. */
 #ifndef X86_RESTRICT
@@ -76,27 +84,85 @@ typedef void (*X86Fn)(X86Ctx *);
 #ifndef X86_TSO
 #define X86_TSO 1
 #endif
+#if defined(__GNUC__) || defined(__clang__)
+#define X86_LIKELY(x) __builtin_expect(!!(x), 1)
+#define X86_COLD_NOINLINE __attribute__((noinline, cold))
+#else
+#define X86_LIKELY(x) (x)
+#define X86_COLD_NOINLINE
+#endif
 #if X86_TSO
-#define X86_LD(T, a) do { \
-        T v_; \
-        const void *p_ = (const void *)X86_PTR(a); \
-        if (((uintptr_t)p_ & (sizeof(T) - 1)) == 0) return __atomic_load_n((const T *)p_, __ATOMIC_ACQUIRE); \
-        memcpy(&v_, p_, sizeof(T)); \
-        __atomic_thread_fence(__ATOMIC_ACQUIRE); \
-        return v_; \
-    } while (0)
-#define X86_ST(T, a, v) do { \
-        void *p_ = (void *)X86_PTR(a); \
-        T v_ = (v); \
-        if (((uintptr_t)p_ & (sizeof(T) - 1)) == 0) { __atomic_store_n((T *)p_, v_, __ATOMIC_RELEASE); return; } \
-        __atomic_thread_fence(__ATOMIC_RELEASE); \
-        memcpy(p_, &v_, sizeof(T)); \
-    } while (0)
+static X86_COLD_NOINLINE uint16_t x86_ld16_unaligned(const void *p)
+{
+    uint16_t v;
+    memcpy(&v, p, 2);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return v;
+}
+static X86_COLD_NOINLINE uint32_t x86_ld32_unaligned(const void *p)
+{
+    uint32_t v;
+    memcpy(&v, p, 4);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return v;
+}
+static X86_COLD_NOINLINE uint64_t x86_ld64_unaligned(const void *p)
+{
+    uint64_t v;
+    memcpy(&v, p, 8);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return v;
+}
+static X86_COLD_NOINLINE void x86_st16_unaligned(void *p, uint16_t v)
+{
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memcpy(p, &v, 2);
+}
+static X86_COLD_NOINLINE void x86_st32_unaligned(void *p, uint32_t v)
+{
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memcpy(p, &v, 4);
+}
+static X86_COLD_NOINLINE void x86_st64_unaligned(void *p, uint64_t v)
+{
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memcpy(p, &v, 8);
+}
+static inline uint8_t ld8(uint32_t a) { return __atomic_load_n((const uint8_t *)X86_PTR(a), __ATOMIC_ACQUIRE); }
+static inline uint16_t ld16(uint32_t a) {
+    const void *p = (const void *)X86_PTR(a);
+    if (X86_LIKELY(((uintptr_t)p & 1u) == 0)) return __atomic_load_n((const uint16_t *)p, __ATOMIC_ACQUIRE);
+    return x86_ld16_unaligned(p);
+}
+static inline uint32_t ld32(uint32_t a) {
+    const void *p = (const void *)X86_PTR(a);
+    if (X86_LIKELY(((uintptr_t)p & 3u) == 0)) return __atomic_load_n((const uint32_t *)p, __ATOMIC_ACQUIRE);
+    return x86_ld32_unaligned(p);
+}
+static inline uint64_t ld64(uint32_t a) {
+    const void *p = (const void *)X86_PTR(a);
+    if (X86_LIKELY(((uintptr_t)p & 7u) == 0)) return __atomic_load_n((const uint64_t *)p, __ATOMIC_ACQUIRE);
+    return x86_ld64_unaligned(p);
+}
+static inline void st8(uint32_t a, uint8_t v) { __atomic_store_n((uint8_t *)X86_PTR(a), v, __ATOMIC_RELEASE); }
+static inline void st16(uint32_t a, uint16_t v) {
+    void *p = (void *)X86_PTR(a);
+    if (X86_LIKELY(((uintptr_t)p & 1u) == 0)) { __atomic_store_n((uint16_t *)p, v, __ATOMIC_RELEASE); return; }
+    x86_st16_unaligned(p, v);
+}
+static inline void st32(uint32_t a, uint32_t v) {
+    void *p = (void *)X86_PTR(a);
+    if (X86_LIKELY(((uintptr_t)p & 3u) == 0)) { __atomic_store_n((uint32_t *)p, v, __ATOMIC_RELEASE); return; }
+    x86_st32_unaligned(p, v);
+}
+static inline void st64(uint32_t a, uint64_t v) {
+    void *p = (void *)X86_PTR(a);
+    if (X86_LIKELY(((uintptr_t)p & 7u) == 0)) { __atomic_store_n((uint64_t *)p, v, __ATOMIC_RELEASE); return; }
+    x86_st64_unaligned(p, v);
+}
 #else
 #define X86_LD(T, a) do { T v_; memcpy(&v_, (const void *)X86_PTR(a), sizeof(T)); return v_; } while (0)
 #define X86_ST(T, a, v) do { T v_ = (v); memcpy((void *)X86_PTR(a), &v_, sizeof(T)); } while (0)
-#endif
-
 static inline uint8_t ld8(uint32_t a) { X86_LD(uint8_t, a); }
 static inline uint16_t ld16(uint32_t a) { X86_LD(uint16_t, a); }
 static inline uint32_t ld32(uint32_t a) { X86_LD(uint32_t, a); }
@@ -105,6 +171,7 @@ static inline void st8(uint32_t a, uint8_t v) { X86_ST(uint8_t, a, v); }
 static inline void st16(uint32_t a, uint16_t v) { X86_ST(uint16_t, a, v); }
 static inline void st32(uint32_t a, uint32_t v) { X86_ST(uint32_t, a, v); }
 static inline void st64(uint32_t a, uint64_t v) { X86_ST(uint64_t, a, v); }
+#endif
 /* Stack accesses (esp-based, or ebp-based in a function with an ebp frame; lift.py): the stack
    belongs to one thread, so they skip the TSO ordering above. */
 #define X86_LD_PLAIN(T, a) do { T v_; memcpy(&v_, (const void *)X86_PTR(a), sizeof(T)); return v_; } while (0)
@@ -119,6 +186,59 @@ static inline void sts32(uint32_t a, uint32_t v) { X86_ST_PLAIN(uint32_t, a, v);
 static inline void sts64(uint32_t a, uint64_t v) { X86_ST_PLAIN(uint64_t, a, v); }
 static inline float ldsf(uint32_t a) { uint32_t u = lds32(a); float v; memcpy(&v, &u, 4); return v; }
 
+static inline void x86_rep_movsb(uint32_t *esi, uint32_t *edi, uint32_t *ecx, int df)
+{
+    uint32_t n = *ecx;
+    if (!n) return;
+    if (!df && n <= 0x40000000u) {
+        uint32_t s = *esi, d = *edi;
+        if ((uint32_t)(d - s) >= n && (uint32_t)(s - d) >= n && s >= 0x10000u && d >= 0x10000u &&
+            (uint64_t)s + n <= 0x100000000ull && (uint64_t)d + n <= 0x100000000ull) {
+#if X86_TSO
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+            memcpy((void *)X86_PTR(d), (const void *)X86_PTR(s), (size_t)n);
+#if X86_TSO
+            __atomic_thread_fence(__ATOMIC_ACQ_REL);
+#endif
+            *esi = s + n;
+            *edi = d + n;
+            *ecx = 0;
+            return;
+        }
+    }
+    uint32_t step = df ? 4294967295u : 1u;
+    while (n--) { st8(*edi, ld8(*esi)); *esi += step; *edi += step; }
+    *ecx = 0;
+}
+
+static inline void x86_rep_movsw(uint32_t *esi, uint32_t *edi, uint32_t *ecx, int df)
+{
+    uint32_t n = *ecx;
+    if (!n) return;
+    if (!df && n <= 0x20000000u) {
+        uint32_t bytes = n * 2u;
+        uint32_t s = *esi, d = *edi;
+        if ((uint32_t)(d - s) >= bytes && (uint32_t)(s - d) >= bytes && s >= 0x10000u && d >= 0x10000u &&
+            (uint64_t)s + bytes <= 0x100000000ull && (uint64_t)d + bytes <= 0x100000000ull) {
+#if X86_TSO
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+            memcpy((void *)X86_PTR(d), (const void *)X86_PTR(s), (size_t)bytes);
+#if X86_TSO
+            __atomic_thread_fence(__ATOMIC_ACQ_REL);
+#endif
+            *esi = s + bytes;
+            *edi = d + bytes;
+            *ecx = 0;
+            return;
+        }
+    }
+    uint32_t step = df ? 4294967294u : 2u;
+    while (n--) { st16(*edi, ld16(*esi)); *esi += step; *edi += step; }
+    *ecx = 0;
+}
+
 static inline void x86_rep_movsd(uint32_t *esi, uint32_t *edi, uint32_t *ecx, int df)
 {
     uint32_t n = *ecx;
@@ -126,13 +246,14 @@ static inline void x86_rep_movsd(uint32_t *esi, uint32_t *edi, uint32_t *ecx, in
     if (!df && n <= 0x10000000u) {
         uint32_t bytes = n * 4u;
         uint32_t s = *esi, d = *edi;
-        if ((uint32_t)(d - s) >= bytes && (uint32_t)(s - d) >= bytes && s >= 0x10000u && d >= 0x10000u) {
+        if ((uint32_t)(d - s) >= bytes && (uint32_t)(s - d) >= bytes && s >= 0x10000u && d >= 0x10000u &&
+            (uint64_t)s + bytes <= 0x100000000ull && (uint64_t)d + bytes <= 0x100000000ull) {
 #if X86_TSO
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
 #endif
             memcpy((void *)X86_PTR(d), (const void *)X86_PTR(s), (size_t)bytes);
 #if X86_TSO
-            __atomic_thread_fence(__ATOMIC_RELEASE);
+            __atomic_thread_fence(__ATOMIC_ACQ_REL);
 #endif
             *esi = s + bytes;
             *edi = d + bytes;
@@ -142,6 +263,81 @@ static inline void x86_rep_movsd(uint32_t *esi, uint32_t *edi, uint32_t *ecx, in
     }
     uint32_t step = df ? 4294967292u : 4u;
     while (n--) { st32(*edi, ld32(*esi)); *esi += step; *edi += step; }
+    *ecx = 0;
+}
+
+static inline void x86_rep_stosb(uint32_t *edi, uint32_t *ecx, uint32_t eax, int df)
+{
+    uint32_t n = *ecx;
+    if (!n) return;
+    uint8_t b = (uint8_t)eax;
+    if (!df && n <= 0x40000000u) {
+        uint32_t d = *edi;
+        if (d >= 0x10000u && (uint64_t)d + n <= 0x100000000ull) {
+            memset((void *)X86_PTR(d), b, (size_t)n);
+#if X86_TSO
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+            *edi = d + n;
+            *ecx = 0;
+            return;
+        }
+    }
+    uint32_t step = df ? 4294967295u : 1u;
+    while (n--) { st8(*edi, b); *edi += step; }
+    *ecx = 0;
+}
+
+static inline void x86_rep_stosw(uint32_t *edi, uint32_t *ecx, uint32_t eax, int df)
+{
+    uint32_t n = *ecx;
+    if (!n) return;
+    uint16_t w = (uint16_t)eax;
+    if (!df && n <= 0x20000000u) {
+        uint32_t bytes = n * 2u;
+        uint32_t d = *edi;
+        if (d >= 0x10000u && (uint64_t)d + bytes <= 0x100000000ull) {
+            if ((w & 0xFFu) == (w >> 8)) {
+                memset((void *)X86_PTR(d), (uint8_t)w, (size_t)bytes);
+            } else {
+                for (uint32_t i = 0; i < n; i++) sts16(d + i * 2u, w);
+            }
+#if X86_TSO
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+            *edi = d + bytes;
+            *ecx = 0;
+            return;
+        }
+    }
+    uint32_t step = df ? 4294967294u : 2u;
+    while (n--) { st16(*edi, w); *edi += step; }
+    *ecx = 0;
+}
+
+static inline void x86_rep_stosd(uint32_t *edi, uint32_t *ecx, uint32_t eax, int df)
+{
+    uint32_t n = *ecx;
+    if (!n) return;
+    if (!df && n <= 0x10000000u) {
+        uint32_t bytes = n * 4u;
+        uint32_t d = *edi;
+        if (d >= 0x10000u && (uint64_t)d + bytes <= 0x100000000ull) {
+            if (((eax & 0xFFu) * 0x01010101u) == eax) {
+                memset((void *)X86_PTR(d), (uint8_t)eax, (size_t)bytes);
+            } else {
+                for (uint32_t i = 0; i < n; i++) sts32(d + i * 4u, eax);
+            }
+#if X86_TSO
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+            *edi = d + bytes;
+            *ecx = 0;
+            return;
+        }
+    }
+    uint32_t step = df ? 4294967292u : 4u;
+    while (n--) { st32(*edi, eax); *edi += step; }
     *ecx = 0;
 }
 static inline double ldsd(uint32_t a) { uint64_t u = lds64(a); double v; memcpy(&v, &u, 8); return v; }
@@ -454,7 +650,19 @@ static inline float sse_min(float a, float b) { return a < b ? a : b; }
 static inline float sse_max(float a, float b) { return a > b ? a : b; }
 
 /* Services the generated code calls; provided by the runtime (or the test harness). */
-void x86_dispatch(X86Ctx *ctx, uint32_t target);      /* indirect call/jmp: guest address -> lifted fn */
+extern int x86_dispatch_slow_enabled;
+void x86_dispatch_slow(X86Ctx *ctx, uint32_t target); /* slow path / HLE thunks / cache miss */
+static inline void x86_dispatch(X86Ctx *ctx, uint32_t target)
+{
+    if (X86_LIKELY(!x86_dispatch_slow_enabled && ctx->dcache != NULL && (uint32_t)(target - 1u) < 0xFDFFFFFFu)) {
+        X86DCacheEntry *e = &ctx->dcache[(target ^ (target >> X86_DCACHE_BITS)) & ((1u << X86_DCACHE_BITS) - 1u)];
+        if (X86_LIKELY(e->addr == target)) {
+            e->fn(ctx);
+            return;
+        }
+    }
+    x86_dispatch_slow(ctx, target);
+}
 void x86_trap(X86Ctx *ctx, uint32_t addr, const char *why) __attribute__((noreturn));
 /* cpuid: the runtime reports the processor the guest sees (leaf in *eax, subleaf in *ecx). */
 void x86_cpuid(X86Ctx *ctx, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx);
