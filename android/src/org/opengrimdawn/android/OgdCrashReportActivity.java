@@ -258,7 +258,7 @@ public final class OgdCrashReportActivity extends Activity {
             safeVkBtn.setOnClickListener(v -> {
                 enableSafeVulkan(gameRoot);
                 OgdCrashReportActivity.markLaunchStarted(this);
-                Intent intent = new Intent(this, OgdActivity.class);
+                Intent intent = new Intent(this, OgdActivity.activityClassForRoot(gameRoot));
                 intent.putExtra(OgdSetupActivity.EXTRA_GAME_ROOT, gameRoot.getAbsolutePath());
                 startActivity(intent);
                 finish();
@@ -275,7 +275,7 @@ public final class OgdCrashReportActivity extends Activity {
         closeOrPlayBtn.setOnClickListener(v -> {
             if (canLaunch) {
                 OgdCrashReportActivity.markLaunchStarted(this);
-                Intent intent = new Intent(this, OgdActivity.class);
+                Intent intent = new Intent(this, OgdActivity.activityClassForRoot(gameRoot));
                 intent.putExtra(OgdSetupActivity.EXTRA_GAME_ROOT, gameRoot.getAbsolutePath());
                 startActivity(intent);
             }

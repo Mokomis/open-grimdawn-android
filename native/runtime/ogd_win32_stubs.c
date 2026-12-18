@@ -2425,6 +2425,10 @@ void ogd_win32_register(void)
     extern void ogd_winsock_register(void);
     rt_hle_register(ogd_win32_defs, sizeof(ogd_win32_defs) / sizeof(*ogd_win32_defs));
     ogd_winsock_register();
+#ifdef OGD_STEAM_BUILD
+    extern void ogd_steam_api_register(void);
+    ogd_steam_api_register();
+#endif
 #ifndef OGD_USE_VULKAN_BACKEND
     init_dx_com_vtables();
 #endif

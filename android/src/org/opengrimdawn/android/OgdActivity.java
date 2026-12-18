@@ -24,7 +24,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * NativeActivity subclass that keeps immersive fullscreen and lets native Dear ImGui
  * launch OgdSetupActivity cleanly for Steam & GOG file / DLC management.
  */
-public final class OgdActivity extends NativeActivity {
+public class OgdActivity extends NativeActivity {
+
+    static Class<? extends OgdActivity> activityClassForRoot(File root) {
+        if (root != null && "steam".equalsIgnoreCase(root.getName())) {
+            return OgdSteamActivity.class;
+        }
+        return OgdActivity.class;
+    }
     private final Handler launchClearHandler = new Handler(Looper.getMainLooper());
     private final Runnable launchClearRunnable = () -> OgdCrashReportActivity.clearLaunchStarted(this);
     private OgdUpdateBadge updateBadge;

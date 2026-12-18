@@ -166,6 +166,10 @@ def build_apk(args) -> Path:
             if dex_file is not None and dex_file.is_file():
                 apk.write(dex_file, "classes.dex")
             apk.write(library, f"lib/arm64-v8a/{library.name}", compress_type=ZIP_STORED)
+            if args.steam_library:
+                steam_lib = args.steam_library.resolve()
+                if steam_lib.is_file():
+                    apk.write(steam_lib, f"lib/arm64-v8a/{steam_lib.name}", compress_type=ZIP_STORED)
             for hook_name in ("libhook_impl.so", "libmain_hook.so", "libfile_redirect_hook.so", "libgsl_alloc_hook.so"):
                 hook_path = library.with_name(hook_name)
                 if not hook_path.is_file():
@@ -205,6 +209,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--sdk", type=Path, help="Android SDK root")
     ap.add_argument("--library", type=Path, default=REPO / "build/android/libgrimdawn.so")
+    ap.add_argument("--steam-library", type=Path, default=REPO / "build/android/libgrimdawn_steam.so")
     ap.add_argument("--output", type=Path, help="Output APK path")
     ap.add_argument("--debug-sign", action="store_true", help="Sign with local gitignored debug.keystore")
     ap.add_argument("--keystore", type=Path, help="Optional keystore path to sign APK")

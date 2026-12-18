@@ -93,7 +93,7 @@ public final class OgdPeRebaser {
             if (off < 0x100) return "short-file";
             String desc = describePeHeader(buf);
             String mismatch = verifyV13Module(file.getName(), buf);
-            return desc + (mismatch == null ? " [v1.3.1.1-OK]" : " [MISMATCH]");
+            return desc + (mismatch == null ? " [v1.3.1.2-OK]" : " [MISMATCH]");
         } catch (IOException ex) {
             return "read-err";
         }

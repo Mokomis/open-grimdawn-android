@@ -4,7 +4,7 @@ import org.opengrimdawn.android.OgdPeRebaser;
 import org.opengrimdawn.android.installer.OgdEditionInstaller;
 
 /**
- * GOG.com edition installer (Grim Dawn v1.3.1.1+ DRM-free 32-bit PC build).
+ * GOG.com edition installer (Grim Dawn v1.3.1.2 DRM-free 32-bit PC build).
  */
 public final class OgdGogInstaller implements OgdEditionInstaller {
     @Override
@@ -19,7 +19,7 @@ public final class OgdGogInstaller implements OgdEditionInstaller {
 
     @Override
     public String subtitle() {
-        return "GOG.com Edition (v1.3.1.1+ DRM-Free)";
+        return "GOG.com Edition (v1.3.1.2 DRM-Free)";
     }
 
     @Override
@@ -34,7 +34,7 @@ public final class OgdGogInstaller implements OgdEditionInstaller {
 
     @Override
     public String requiredVersionSummary() {
-        return "Requires GOG Grim Dawn patched to v1.3.1.1 (2026-11-13) 32-bit PC root folder. Base game is required; Crucible and expansions (gdx1\u2013gdx3) are optional.";
+        return "Requires GOG Grim Dawn patched to v1.3.1.2 (2026-11-13) 32-bit PC root folder. Base game is required; Crucible and expansions (gdx1\u2013gdx3) are optional.";
     }
 
     @Override

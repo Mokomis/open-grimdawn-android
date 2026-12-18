@@ -1110,7 +1110,8 @@ static void ogd_ensure_android_options(const char *root)
     if (!fp) {
         fp = fopen(path, "wb");
         if (fp) {
-            fputs("cloudSaving = false\ngamepadSupport = true\nuiScale = 1\nmaxResourceThreads = 4\nsetupComplete = true\n", fp);
+            fputs("cloudSaving = false\ngamepadSupport = true\nuiScale = 1\nmaxResourceThreads = 4\n"
+                  "setupComplete = true\nv1200FirstRun = false\nv1300FirstRun = false\ngdx3FirstRun = false\n", fp);
             fclose(fp);
         }
         return;
@@ -1182,7 +1183,11 @@ static void *ogd_guest_thread(void *arg)
 
     rt_mem_init();
     host_install_fault_handler();
+#ifdef OGD_STEAM_BUILD
+    rt_log("OGD_APP SteamShip v1.3.1.2 (Steam build 26655545)");
+#else
     rt_log("OGD_APP version=1.0.2 (expected Grim Dawn v1.3.1.1 GOG 2026-11-13)");
+#endif
     {
         char infop[1024];
         if (root && *root) snprintf(infop, sizeof(infop), "%s/install_info.txt", root);
@@ -1312,8 +1317,14 @@ static uint64_t g_touch_park_ms;
 static uint8_t g_pad_lt, g_pad_rt;
 static int16_t g_pad_lx, g_pad_ly, g_pad_rx, g_pad_ry;
 
+#ifdef OGD_STEAM_BUILD
+/* Steam UI detection stays inactive until the matching render callbacks are verified. */
+static _Atomic uint64_t g_ogd_skills_visible_ms = 0;
+static _Atomic uint64_t g_ogd_hud_visible_ms = 0;
+#else
 extern _Atomic uint64_t g_ogd_skills_visible_ms;
 extern _Atomic uint64_t g_ogd_hud_visible_ms;
+#endif
 static _Atomic uint32_t g_editbox_active_ptr = 0;
 static _Atomic uint64_t g_editbox_active_ms = 0;
 static _Atomic uint32_t g_editbox_click_seq = 0;

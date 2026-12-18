@@ -39,6 +39,15 @@
             <meta-data android:name="android.app.lib_name" android:value="grimdawn" />
         </activity>
         <activity
+            android:name="org.opengrimdawn.android.OgdSteamActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:process=":steam"
+            android:screenOrientation="landscape"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|layoutDirection|locale">
+            <meta-data android:name="android.app.lib_name" android:value="grimdawn_steam" />
+        </activity>
+        <activity
             android:name="org.opengrimdawn.android.OgdCrashReportActivity"
             android:exported="false"
             android:label="Open Grim Dawn Crash Report"

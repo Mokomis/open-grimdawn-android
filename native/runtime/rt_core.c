@@ -727,6 +727,10 @@ uint32_t rt_export(RtModule *m, const char *name)
     return 0;
 }
 
+#ifdef OGD_STEAM_BUILD
+#include "../steam/steam_tables.inc"
+#endif
+
 RtModule *rt_load_module(const char *path, const char *name, const X86FnEntry *fns, uint32_t nfns)
 {
     FILE *f = fopen(path, "rb");
@@ -753,6 +757,19 @@ RtModule *rt_load_module(const char *path, const char *name, const X86FnEntry *f
         uint32_t rawsize = *(uint32_t *)(sec + 16), raw = *(uint32_t *)(sec + 20);
         memcpy(rt_ptr(base + va), file + raw, rawsize < vsize ? rawsize : vsize);
     }
+#ifdef OGD_STEAM_BUILD
+    if (strcmp(name, "Grim Dawn.exe") == 0) {
+        /* Select the ARM64-translated application entry and apply constant jump tables. */
+        if (entry != 0x37e310u || size != 0x3ad000u || base != 0x400000u)
+            rt_fatal("Unexpected SteamShip input (entry=%#x size=%#x base=%#x)", entry, size, base);
+        entry = OGD_STEAM_MAIN_RVA;
+        for (size_t r = 0; r < sizeof(gd_const_ranges) / sizeof(gd_const_ranges[0]); ++r) {
+            memcpy(rt_ptr(base + gd_const_ranges[r].offset),
+                   gd_const_data + gd_const_ranges[r].start,
+                   gd_const_ranges[r].size);
+        }
+    }
+#endif
     free(file);
     RtModule *m = &modules[nmodules++];
     memset(m, 0, sizeof *m);

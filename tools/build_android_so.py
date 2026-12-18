@@ -51,9 +51,15 @@ def main() -> None:
         )),
     )
     ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
-    ap.add_argument("--output", type=Path, default=REPO / "build/android/libgrimdawn.so")
+    ap.add_argument("--edition", choices=("gog", "steam"), default="gog",
+                    help="target binary edition (gog or steam)")
+    ap.add_argument("--output", type=Path, default=None)
     ap.add_argument("--rebuild", action="store_true", help="force recompilation of all objects")
     args = ap.parse_args()
+
+    is_steam = (args.edition == "steam")
+    if args.output is None:
+        args.output = REPO / ("build/android/libgrimdawn_steam.so" if is_steam else "build/android/libgrimdawn.so")
 
     ndk = args.ndk.resolve()
     toolchain_root = ndk / "toolchains/llvm/prebuilt"
@@ -69,7 +75,9 @@ def main() -> None:
     out_dir = args.output.parent
     out_dir.mkdir(parents=True, exist_ok=True)
     shader_headers = out_dir / "shader-headers"
-    obj_root = out_dir / "obj"
+    obj_root = out_dir / ("obj_steam" if is_steam else "obj")
+    lifted_root = REPO / ("build/lifted_steam" if is_steam else "build/lifted")
+    inc_root = REPO / ("build/inc_steam" if is_steam else "build/inc")
 
     # 1. Compile SPIR-V shader headers
     sys.path.insert(0, str(REPO / "tools"))
@@ -86,6 +94,8 @@ def main() -> None:
         "-fno-strict-aliasing",
         "-std=c11",
     ]
+    if is_steam:
+        common.append("-DOGD_STEAM_BUILD=1")
     inc_common = [
         "-I", str(REPO / "native/runtime"),
         "-I", str(REPO / "native/third_party/lua-5.1.5"),
@@ -120,8 +130,11 @@ def main() -> None:
         ("ogd_lua51.o",        REPO / "native/runtime/ogd_lua51.c"),
         ("ogd_d3dcompile.o",   REPO / "native/vulkan/ogd_d3dcompile.c"),
         ("oa_dxbc.o",          REPO / "native/runtime/oa_dxbc.c"),
-        ("ogd_fast_guest.o",   REPO / "native/runtime/ogd_fast_guest.c"),
     ]
+    if is_steam:
+        strict_rt.append(("ogd_steam_api.o", REPO / "native/steam/ogd_steam_api.c"))
+    else:
+        strict_rt.append(("ogd_fast_guest.o", REPO / "native/runtime/ogd_fast_guest.c"))
     for obj_name, src in strict_rt:
         obj = rt_dir / obj_name
         flags = common + [
@@ -224,9 +237,9 @@ def main() -> None:
         jobs.append((cpp_src, adreno_obj_dir / (cpp_src.stem + ".o"), adreno_cpp_flags, (), clangxx))
 
     # 3. Lifted PE32 shards
-    lifted_inc = ["-I", str(REPO / "native/runtime"), "-I", str(REPO / "build/inc")]
+    lifted_inc = ["-I", str(REPO / "native/runtime"), "-I", str(inc_root)]
     for mod in LIFTED_MODS:
-        mod_src_dir = REPO / "build/lifted" / mod
+        mod_src_dir = lifted_root / mod
         mod_obj_dir = obj_root / mod
         mod_obj_dir.mkdir(parents=True, exist_ok=True)
         srcs = sorted(list(mod_src_dir.glob("shard_*.c")) + list(mod_src_dir.glob("dispatch_*.c")))
@@ -284,10 +297,13 @@ def main() -> None:
         "-Wl,-z,max-page-size=16384",
         "-Wl,-z,common-page-size=16384",
         "-Wl,-u,ANativeActivity_onCreate",
-        "-Wl,--wrap=f_1021E5D0",
-        "-Wl,--wrap=f_10164840",
-        "-lm", "-llog", "-landroid", "-laaudio", "-lz", "-ldl",
     ]
+    if not is_steam:
+        link_cmd.extend(["-Wl,--wrap=f_1021E5D0", "-Wl,--wrap=f_10164840"])
+    else:
+        link_cmd.extend(["-Wl,--wrap=f_004C8EF0", "-Wl,--wrap=f_004C9A80",
+                         "-Wl,--wrap=f_10222EF0", "-Wl,--wrap=f_101631A0"])
+    link_cmd.extend(["-lm", "-llog", "-landroid", "-laaudio", "-lz", "-ldl"])
     print(f"Linking {args.output} ({len(all_objs)} objects)...", flush=True)
     res = subprocess.run(link_cmd, capture_output=True, text=True)
     if res.returncode != 0:
