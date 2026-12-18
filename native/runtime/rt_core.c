@@ -727,6 +727,17 @@ uint32_t rt_export(RtModule *m, const char *name)
     return 0;
 }
 
+X86Fn rt_hook_export(RtModule *m, const char *export_name, X86Fn wrapper)
+{
+    if (!m || !export_name || !wrapper) return NULL;
+    uint32_t va = rt_export(m, export_name);
+    if (!va) return NULL;
+    X86Fn orig = fn_find(va);
+    if (!orig) return NULL;
+    fn_add(va, wrapper);
+    return orig;
+}
+
 #ifdef OGD_STEAM_BUILD
 #include "../steam/steam_tables.inc"
 #endif

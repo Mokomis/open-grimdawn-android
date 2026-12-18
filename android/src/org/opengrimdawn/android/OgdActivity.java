@@ -4,11 +4,17 @@ import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.Intent;
 import android.content.res.ColorStateList;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.CombinedVibration;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
@@ -224,6 +230,74 @@ public class OgdActivity extends NativeActivity {
         String s = pendingTextInput;
         pendingTextInput = null;
         return s != null ? s : "";
+    }
+
+    @SuppressWarnings("deprecation")
+    public void triggerRumble(int durationMs, int lowAmp, int highAmp) {
+        int dur = Math.max(15, Math.min(400, durationMs));
+        int low = Math.max(0, Math.min(255, lowAmp));
+        int high = Math.max(0, Math.min(255, highAmp));
+        if (low == 0 && high == 0) return;
+
+        try {
+            int[] devIds = InputDevice.getDeviceIds();
+            for (int id : devIds) {
+                InputDevice dev = InputDevice.getDevice(id);
+                if (dev == null) continue;
+                int sources = dev.getSources();
+                boolean isPad = ((sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD)
+                        || ((sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK);
+                if (!isPad) continue;
+
+                if (Build.VERSION.SDK_INT >= 31) {
+                    VibratorManager vm = dev.getVibratorManager();
+                    int[] vIds = vm.getVibratorIds();
+                    if (vIds != null && vIds.length >= 2) {
+                        CombinedVibration.ParallelCombination combo = CombinedVibration.startParallel();
+                        boolean added = false;
+                        int amp0 = low > 0 ? low : high;
+                        int amp1 = high > 0 ? high : low;
+                        if (amp0 > 0) {
+                            combo.addVibrator(vIds[0], VibrationEffect.createOneShot(dur, amp0));
+                            added = true;
+                        }
+                        if (amp1 > 0) {
+                            combo.addVibrator(vIds[1], VibrationEffect.createOneShot(dur, amp1));
+                            added = true;
+                        }
+                        if (added) {
+                            vm.vibrate(combo.combine());
+                            return;
+                        }
+                    } else if (vIds != null && vIds.length == 1) {
+                        vm.vibrate(CombinedVibration.createParallel(
+                                VibrationEffect.createOneShot(dur, Math.max(low, high))));
+                        return;
+                    }
+                }
+                Vibrator padVib = dev.getVibrator();
+                if (padVib != null && padVib.hasVibrator()) {
+                    int amp = padVib.hasAmplitudeControl()
+                            ? Math.max(low, high) : VibrationEffect.DEFAULT_AMPLITUDE;
+                    padVib.vibrate(VibrationEffect.createOneShot(dur, amp));
+                    return;
+                }
+            }
+
+            Vibrator sysVib = null;
+            if (Build.VERSION.SDK_INT >= 31) {
+                VibratorManager vm = (VibratorManager) getSystemService(VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) sysVib = vm.getDefaultVibrator();
+            } else {
+                sysVib = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+            }
+            if (sysVib != null && sysVib.hasVibrator()) {
+                int amp = sysVib.hasAmplitudeControl()
+                        ? Math.max(low, high) : VibrationEffect.DEFAULT_AMPLITUDE;
+                sysVib.vibrate(VibrationEffect.createOneShot(dur, amp));
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     public String getGameRoot() {

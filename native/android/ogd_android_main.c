@@ -205,6 +205,29 @@ __attribute__((visibility("hidden"))) void ogd_android_open_setup(void)
     ogd_android_call_void_method("openSetup");
 }
 
+static void ogd_android_trigger_rumble(int dur_ms, int low_amp, int high_amp)
+{
+    ANativeActivity *act = g_ogd_activity;
+    if (!act || !act->vm || !act->clazz) return;
+    JNIEnv *env = NULL;
+    int attached = 0;
+    jint rc = (*act->vm)->GetEnv(act->vm, (void **)&env, JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if ((*act->vm)->AttachCurrentThread(act->vm, &env, NULL) != JNI_OK) return;
+        attached = 1;
+    } else if (rc != JNI_OK || !env) {
+        return;
+    }
+    jclass act_cls = (*env)->GetObjectClass(env, act->clazz);
+    if (act_cls) {
+        jmethodID mid = (*env)->GetMethodID(env, act_cls, "triggerRumble", "(III)V");
+        if (mid) (*env)->CallVoidMethod(env, act->clazz, mid, (jint)dur_ms, (jint)low_amp, (jint)high_amp);
+        (*env)->DeleteLocalRef(env, act_cls);
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+}
+
 __attribute__((visibility("hidden"))) void ogd_android_open_crash_report(void)
 {
     ogd_android_call_void_method("openCrashReport");
@@ -1110,7 +1133,7 @@ static void ogd_ensure_android_options(const char *root)
     if (!fp) {
         fp = fopen(path, "wb");
         if (fp) {
-            fputs("cloudSaving = false\ngamepadSupport = true\nuiScale = 1\nmaxResourceThreads = 4\n"
+            fputs("cloudSaving = false\ngamepadSupport = true\nuiScale = 0.70\nmaxResourceThreads = 4\n"
                   "setupComplete = true\nv1200FirstRun = false\nv1300FirstRun = false\ngdx3FirstRun = false\n", fp);
             fclose(fp);
         }
@@ -1173,6 +1196,8 @@ static void ogd_ensure_android_options(const char *root)
     }
     free(buf);
 }
+
+static void ogd_install_rumble_hooks(RtModule *engine_mod, RtModule *game_mod);
 
 static void *ogd_guest_thread(void *arg)
 {
@@ -1240,6 +1265,7 @@ static void *ogd_guest_thread(void *arg)
     oa_initialize_new_thread_tls(main_th);
 
     for (int i = 0; i < 6; i++) rt_resolve_imports(mods[i]);
+    ogd_install_rumble_hooks(mods[3], mods[4]);
 
     RtModule *exe = mods[5];
     rt_module_init_tree(exe, ctx);
@@ -1364,6 +1390,189 @@ static uint64_t ogd_now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)(ts.tv_nsec / 1000000ull);
+}
+
+/* ---- Pure Game-Event Controller Rumble / Haptics ---- */
+static _Atomic int g_rumble_mode = 2;     /* 0=Off, 1=Hits Only, 2=Combat & Actions */
+static _Atomic int g_rumble_strength = 1; /* 0=Low (45%), 1=Medium (75%), 2=High (100%) */
+static _Atomic uint32_t g_rumble_pending_seq = 0;
+static _Atomic int g_rumble_pending_dur = 0;
+static _Atomic int g_rumble_pending_low = 0;
+static _Atomic int g_rumble_pending_high = 0;
+static _Atomic uint64_t g_rumble_last_submit_ms = 0;
+static _Atomic int g_rumble_last_submit_amp = 0;
+
+static void ogd_rumble_submit(int category, int dur_ms, int low_amp, int high_amp)
+{
+    int mode = atomic_load_explicit(&g_rumble_mode, memory_order_relaxed);
+    if (category == 1 && mode != 1 && mode != 2) return;
+    if (category == 2 && mode != 2) return;
+
+    int strength = atomic_load_explicit(&g_rumble_strength, memory_order_relaxed);
+    float scale = (strength <= 0) ? 0.45f : ((strength == 1) ? 0.75f : 1.0f);
+    if (category == 3) scale = (strength <= 0) ? 0.60f : ((strength == 1) ? 0.82f : 1.0f);
+
+    int l = (int)((float)low_amp * scale);
+    int h = (int)((float)high_amp * scale);
+    if (l < 0) l = 0;
+    if (l > 255) l = 255;
+    if (h < 0) h = 0;
+    if (h > 255) h = 255;
+    if (l == 0 && h == 0) return;
+
+    if (dur_ms < 20) dur_ms = 20;
+    if (dur_ms > 400) dur_ms = 400;
+
+    int peak = (l > h) ? l : h;
+    uint64_t now = ogd_now_ms();
+    if (category != 3) {
+        uint64_t prev_ms = atomic_load_explicit(&g_rumble_last_submit_ms, memory_order_relaxed);
+        int prev_amp = atomic_load_explicit(&g_rumble_last_submit_amp, memory_order_relaxed);
+        if (now >= prev_ms && (now - prev_ms) < 65ull && peak <= prev_amp + 25) {
+            return;
+        }
+    }
+    atomic_store_explicit(&g_rumble_last_submit_ms, now, memory_order_relaxed);
+    atomic_store_explicit(&g_rumble_last_submit_amp, peak, memory_order_relaxed);
+    atomic_store_explicit(&g_rumble_pending_dur, dur_ms, memory_order_relaxed);
+    atomic_store_explicit(&g_rumble_pending_low, l, memory_order_relaxed);
+    atomic_store_explicit(&g_rumble_pending_high, h, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_rumble_pending_seq, 1u, memory_order_release);
+}
+
+__attribute__((visibility("hidden"))) int ogd_rumble_get_mode(void)
+{
+    return atomic_load_explicit(&g_rumble_mode, memory_order_relaxed);
+}
+
+__attribute__((visibility("hidden"))) void ogd_rumble_set_mode(int m)
+{
+    if (m < 0) m = 0;
+    if (m > 2) m = 2;
+    atomic_store_explicit(&g_rumble_mode, m, memory_order_relaxed);
+}
+
+__attribute__((visibility("hidden"))) int ogd_rumble_get_strength(void)
+{
+    return atomic_load_explicit(&g_rumble_strength, memory_order_relaxed);
+}
+
+__attribute__((visibility("hidden"))) void ogd_rumble_set_strength(int s)
+{
+    if (s < 0) s = 0;
+    if (s > 2) s = 2;
+    atomic_store_explicit(&g_rumble_strength, s, memory_order_relaxed);
+}
+
+__attribute__((visibility("hidden"))) void ogd_rumble_test(void)
+{
+    ogd_rumble_submit(3, 130, 210, 155);
+}
+
+static X86Fn g_orig_cancel_regen = NULL;
+static X86Fn g_orig_last_attacker = NULL;
+static X86Fn g_orig_on_attack = NULL;
+static X86Fn g_orig_combat_hit = NULL;
+static X86Fn g_orig_combat_crit = NULL;
+static X86Fn g_orig_activate_evade = NULL;
+static X86Fn g_orig_player_shake = NULL;
+static X86Fn g_orig_actor_shake = NULL;
+
+static void ogd_emit_shake_rumble(X86Ctx *ctx)
+{
+    int32_t dur_arg = (int32_t)lds32(ctx->esp + 4u);
+    float intensity = ldsf(ctx->esp + 8u);
+    if (intensity > 0.01f) {
+        int dur = (dur_arg >= 45 && dur_arg <= 350) ? dur_arg : ((dur_arg > 350) ? 240 : 95);
+        float scaled = (intensity > 1.5f) ? (intensity * 55.0f) : (intensity * 220.0f);
+        int low = (int)scaled;
+        if (low < 75) low = 75;
+        if (low > 255) low = 255;
+        int high = (low * 65) / 100;
+        ogd_rumble_submit(2, dur, low, high);
+    }
+}
+
+static void ogd_hook_cancel_regen(X86Ctx *ctx)
+{
+    float dmg = ldsf(ctx->esp + 4u);
+    if (dmg > 0.0f) {
+        if (dmg >= 150.0f) {
+            ogd_rumble_submit(1, 105, 225, 140);
+        } else {
+            ogd_rumble_submit(1, 70, 165, 100);
+        }
+    }
+    if (g_orig_cancel_regen) g_orig_cancel_regen(ctx);
+}
+
+static void ogd_hook_last_attacker(X86Ctx *ctx)
+{
+    ogd_rumble_submit(1, 60, 150, 95);
+    if (g_orig_last_attacker) g_orig_last_attacker(ctx);
+}
+
+static void ogd_hook_on_attack(X86Ctx *ctx)
+{
+    ogd_rumble_submit(1, 38, 95, 130);
+    if (g_orig_on_attack) g_orig_on_attack(ctx);
+}
+
+static void ogd_hook_combat_hit(X86Ctx *ctx)
+{
+    float dmg = ldsf(ctx->esp + 4u);
+    if (dmg > 0.0f) {
+        ogd_rumble_submit(1, 40, 105, 125);
+    }
+    if (g_orig_combat_hit) g_orig_combat_hit(ctx);
+}
+
+static void ogd_hook_combat_crit(X86Ctx *ctx)
+{
+    float dmg = ldsf(ctx->esp + 4u);
+    if (dmg > 0.0f) {
+        ogd_rumble_submit(1, 90, 210, 185);
+    }
+    if (g_orig_combat_crit) g_orig_combat_crit(ctx);
+}
+
+static void ogd_hook_evade(X86Ctx *ctx)
+{
+    ogd_rumble_submit(2, 45, 115, 155);
+    if (g_orig_activate_evade) g_orig_activate_evade(ctx);
+}
+
+static void ogd_hook_player_shake(X86Ctx *ctx)
+{
+    ogd_emit_shake_rumble(ctx);
+    if (g_orig_player_shake) g_orig_player_shake(ctx);
+}
+
+static void ogd_hook_actor_shake(X86Ctx *ctx)
+{
+    ogd_emit_shake_rumble(ctx);
+    if (g_orig_actor_shake) g_orig_actor_shake(ctx);
+}
+
+static void ogd_install_rumble_hooks(RtModule *engine_mod, RtModule *game_mod)
+{
+    g_orig_cancel_regen = rt_hook_export(game_mod, "?CancelAcceleratedLifeRegen@Player@GAME@@UAEXMI@Z", ogd_hook_cancel_regen);
+    g_orig_last_attacker = rt_hook_export(game_mod, "?SetLastAttackerId@Player@GAME@@MAEXI@Z", ogd_hook_last_attacker);
+    g_orig_on_attack = rt_hook_export(game_mod, "?OnAttack@Player@GAME@@UAEXPAVEntity@2@@Z", ogd_hook_on_attack);
+    g_orig_combat_hit = rt_hook_export(game_mod, "?RegisterCombatTextHit@Player@GAME@@UAEMM@Z", ogd_hook_combat_hit);
+    g_orig_combat_crit = rt_hook_export(game_mod, "?RegisterCombatTextCrit@Player@GAME@@UAEMM@Z", ogd_hook_combat_crit);
+    g_orig_activate_evade = rt_hook_export(game_mod, "?ActivateEvadeSlot@PlayerHotSlotCtrl@GAME@@QAEX_N@Z", ogd_hook_evade);
+    g_orig_player_shake = rt_hook_export(game_mod, "?SendCameraShakeEvent@Player@GAME@@UAEXHM@Z", ogd_hook_player_shake);
+    g_orig_actor_shake = rt_hook_export(engine_mod, "?SendCameraShakeEvent@Actor@GAME@@UAEXHM@Z", ogd_hook_actor_shake);
+    rt_log("OGD_RUMBLE: cancel_regen=%s attacker=%s attack=%s hit=%s crit=%s evade=%s p_shake=%s a_shake=%s",
+           g_orig_cancel_regen ? "ok" : "miss",
+           g_orig_last_attacker ? "ok" : "miss",
+           g_orig_on_attack ? "ok" : "miss",
+           g_orig_combat_hit ? "ok" : "miss",
+           g_orig_combat_crit ? "ok" : "miss",
+           g_orig_activate_evade ? "ok" : "miss",
+           g_orig_player_shake ? "ok" : "miss",
+           g_orig_actor_shake ? "ok" : "miss");
 }
 
 static int ogd_skills_ui_visible(void)
@@ -1872,13 +2081,23 @@ void android_main(struct android_app *app)
         struct android_poll_source *source = NULL;
         int vmouse = atomic_load_explicit(&g_vmouse_on, memory_order_acquire);
         int ui_active = ogd_skills_ui_visible();
+        static uint32_t last_rumble_seq = 0;
+        uint32_t cur_rumble_seq = atomic_load_explicit(&g_rumble_pending_seq, memory_order_acquire);
+        if (cur_rumble_seq != last_rumble_seq) {
+            last_rumble_seq = cur_rumble_seq;
+            int r_dur = atomic_load_explicit(&g_rumble_pending_dur, memory_order_relaxed);
+            int r_low = atomic_load_explicit(&g_rumble_pending_low, memory_order_relaxed);
+            int r_high = atomic_load_explicit(&g_rumble_pending_high, memory_order_relaxed);
+            ogd_android_trigger_rumble(r_dur, r_low, r_high);
+        }
+
         uint64_t loop_now_ms = ogd_now_ms();
         uint64_t eb_ms = atomic_load_explicit(&g_editbox_active_ms, memory_order_acquire);
         uint32_t eb_ptr = atomic_load_explicit(&g_editbox_active_ptr, memory_order_relaxed);
         int eb_focused = (eb_ptr != 0u) && (loop_now_ms >= eb_ms) && ((loop_now_ms - eb_ms) < 400ull);
         int need_tick = vmouse || (g_touch_park_ms != 0ull) || (g_inject_phase != 0) ||
                         (ui_active && (g_lstick_held_dir != 0 || g_pad_stick_dpad != 0));
-        int rc = ALooper_pollOnce(need_tick ? 16 : ((eb_focused || g_text_prompt_open) ? 50 : 250), NULL, &events, (void **)&source);
+        int rc = ALooper_pollOnce(need_tick ? 16 : ((eb_focused || g_text_prompt_open) ? 35 : 50), NULL, &events, (void **)&source);
         if (rc >= 0 && source) {
             source->process(app, source);
         }

@@ -47,6 +47,11 @@ float ogd_audio_get_rolloff_scale(void) __attribute__((weak));
 void  ogd_audio_set_rolloff_scale(float v) __attribute__((weak));
 int   ogd_audio_get_sound_profile(void) __attribute__((weak));
 void  ogd_audio_set_sound_profile(int v) __attribute__((weak));
+int   ogd_rumble_get_mode(void) __attribute__((weak));
+void  ogd_rumble_set_mode(int m) __attribute__((weak));
+int   ogd_rumble_get_strength(void) __attribute__((weak));
+void  ogd_rumble_set_strength(int s) __attribute__((weak));
+void  ogd_rumble_test(void) __attribute__((weak));
 }
 
 namespace {
@@ -89,6 +94,8 @@ struct MenuSettings {
     int sound_profile = 1;  /* 0=original, 1=handheld, 2=headphones, 3=night */
     int precompile_shaders = 1; /* 0=manual, 1=auto on startup & driver switch */
     int safe_vulkan = 0;    /* 0=auto-tuned, 1=conservative Vulkan fallbacks */
+    int rumble_mode = 2;    /* 0=off, 1=hits only, 2=combat & actions */
+    int rumble_strength = 1; /* 0=low, 1=medium, 2=high */
 };
 
 struct Telemetry {
@@ -240,6 +247,14 @@ void load_settings_from_ini() {
                 cfg.precompile_shaders = (!strcasecmp(v, "0") || !strcasecmp(v, "false") || !strcasecmp(v, "off")) ? 0 : 1;
             } else if (!strcasecmp(k, "safe_vulkan")) {
                 cfg.safe_vulkan = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
+            } else if (!strcasecmp(k, "rumble_mode")) {
+                cfg.rumble_mode = atoi(v);
+                if (cfg.rumble_mode < 0) cfg.rumble_mode = 0;
+                if (cfg.rumble_mode > 2) cfg.rumble_mode = 2;
+            } else if (!strcasecmp(k, "rumble_strength")) {
+                cfg.rumble_strength = atoi(v);
+                if (cfg.rumble_strength < 0) cfg.rumble_strength = 0;
+                if (cfg.rumble_strength > 2) cfg.rumble_strength = 2;
             }
         }
         fclose(f);
@@ -247,6 +262,8 @@ void load_settings_from_ini() {
     if (ogd_audio_get_dialogue_boost) cfg.dialogue_boost = ogd_audio_get_dialogue_boost();
     if (ogd_audio_get_duck_floor) cfg.duck_floor = ogd_audio_get_duck_floor();
     if (ogd_audio_get_rolloff_scale) cfg.rolloff_scale = ogd_audio_get_rolloff_scale();
+    if (ogd_rumble_set_mode) ogd_rumble_set_mode(cfg.rumble_mode);
+    if (ogd_rumble_set_strength) ogd_rumble_set_strength(cfg.rumble_strength);
     g_cfg = cfg;
     g_cfg_loaded = true;
 }
@@ -284,6 +301,8 @@ void save_settings_to_ini() {
         fprintf(f, "sound_profile = %d\n", g_cfg.sound_profile);
         fprintf(f, "precompile_shaders = %d\n", g_cfg.precompile_shaders ? 1 : 0);
         fprintf(f, "safe_vulkan = %d\n", g_cfg.safe_vulkan ? 1 : 0);
+        fprintf(f, "rumble_mode = %d\n", g_cfg.rumble_mode);
+        fprintf(f, "rumble_strength = %d\n", g_cfg.rumble_strength);
         fclose(f);
         if (f) rename(tmp, path);
     }
@@ -726,6 +745,31 @@ void draw_camera_input_tab() {
     if (ImGui::Checkbox("Virtual Mouse Mode (R3 Toggle)", &vm)) {
         if (ogd_vmouse_set) ogd_vmouse_set(vm ? 1 : 0);
     }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Controller Rumble / Haptics");
+    static const char *const kRumbleModes[] = {
+        "Off",
+        "Hits Only (Incoming & Outgoing)",
+        "Combat & Actions (Recommended)"
+    };
+    bool rumble_changed = false;
+    ImGui::SetNextItemWidth(520.0f);
+    if (ImGui::Combo("Rumble Mode", &g_cfg.rumble_mode, kRumbleModes, 3)) {
+        if (ogd_rumble_set_mode) ogd_rumble_set_mode(g_cfg.rumble_mode);
+        rumble_changed = true;
+    }
+    static const char *const kRumbleStrengths[] = {"Low (45%)", "Medium (75%)", "High (100%)"};
+    ImGui::SetNextItemWidth(340.0f);
+    if (ImGui::Combo("Rumble Strength", &g_cfg.rumble_strength, kRumbleStrengths, 3)) {
+        if (ogd_rumble_set_strength) ogd_rumble_set_strength(g_cfg.rumble_strength);
+        rumble_changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Test Rumble", ImVec2(168.0f, 0.0f))) {
+        if (ogd_rumble_test) ogd_rumble_test();
+    }
+    if (rumble_changed) save_settings_to_ini();
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Controller Shortcuts");

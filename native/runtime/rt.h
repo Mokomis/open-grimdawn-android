@@ -91,6 +91,7 @@ RtModule *rt_load_module(const char *path, const char *name, const X86FnEntry *f
 RtModule *rt_find_module(const char *name);
 RtModule *rt_module_at(uint32_t addr);
 uint32_t rt_export(RtModule *m, const char *name);   /* "#N" for ordinals; 0 if absent */
+X86Fn rt_hook_export(RtModule *m, const char *export_name, X86Fn wrapper);
 void rt_resolve_imports(RtModule *m);
 
 /* --- HLE --- */

@@ -462,8 +462,10 @@ void ogd_dsound_mix(int16_t *out, uint32_t frames)
                 }
                 double ls = (double)l0 + ((double)l1 - (double)l0) * frac;
                 double rs = (double)r0 + ((double)r1 - (double)r0) * frac;
-                accum[i * 2u + 0u] += (int32_t)(ls * gl);
-                accum[i * 2u + 1u] += (int32_t)(rs * gr);
+                int32_t ml = (int32_t)(ls * gl);
+                int32_t mr = (int32_t)(rs * gr);
+                accum[i * 2u + 0u] += ml;
+                accum[i * 2u + 1u] += mr;
 
                 s->pos_frames += step;
             }

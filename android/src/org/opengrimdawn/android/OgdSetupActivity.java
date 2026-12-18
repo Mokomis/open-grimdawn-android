@@ -176,7 +176,7 @@ public final class OgdSetupActivity extends Activity {
     private Uri queuedDriverZipUri;
     private String queuedDriverZipName = "";
     private boolean precompileShaders = true;
-    private String uiScaleChoice = "1";
+    private String uiScaleChoice = "0.70";
     private OgdGpuDetector.GpuInfo gpuInfo;
     private boolean safeVulkanMode;
     private int installProgressPermille;
@@ -2132,7 +2132,7 @@ public final class OgdSetupActivity extends Activity {
         rlp.topMargin = OgdDialogs.dp(this, 6);
         parent.addView(row, rlp);
 
-        String[] scales = {"0.5", "0.75", "1"};
+        String[] scales = {"0.5", "0.60", "0.70"};
         String[] labels = {"Standard (PC)", "Large", "Extra Large (Recommended)"};
         int gap = OgdDialogs.dp(this, 8);
         for (int i = 0; i < scales.length; ++i) {
@@ -2151,25 +2151,25 @@ public final class OgdSetupActivity extends Activity {
 
     private static String describeUiScale(String scale) {
         if ("0.5".equals(scale)) return "Standard (0.5x)";
-        if ("0.75".equals(scale)) return "Large (0.75x)";
-        return "Extra Large (1.0x Recommended)";
+        if ("0.60".equals(scale)) return "Large (0.60x)";
+        return "Extra Large (0.70x Recommended)";
     }
 
     private static String normalizeUiScale(String val) {
         try {
             double d = Double.parseDouble(val.trim());
-            if (d <= 0.6) return "0.5";
-            if (d <= 0.85) return "0.75";
-            return "1";
+            if (d <= 0.55) return "0.5";
+            if (d <= 0.65) return "0.60";
+            return "0.70";
         } catch (Exception ignored) {
-            return "1";
+            return "0.70";
         }
     }
 
     private static String readUiScaleSetting(File root) {
-        if (root == null) return "1";
+        if (root == null) return "0.70";
         File ini = new File(root, OPTIONS_REL_PATH);
-        if (!ini.isFile()) return "1";
+        if (!ini.isFile()) return "0.70";
         String foundScale = null;
         boolean setupComplete = true;
         try {
@@ -2187,7 +2187,7 @@ public final class OgdSetupActivity extends Activity {
             }
         } catch (IOException ignored) {
         }
-        if (!setupComplete || foundScale == null) return "1";
+        if (!setupComplete || foundScale == null) return "0.70";
         return normalizeUiScale(foundScale);
     }
 
