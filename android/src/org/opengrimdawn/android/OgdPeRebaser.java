@@ -37,6 +37,11 @@ public final class OgdPeRebaser {
     static final long EXPECTED_GAME_SIZE   = 0x008A5000L;
     static final long EXPECTED_GAME_EP     = 0x004CBD5BL;
 
+    static final long EXPECTED_STEAM_ENGINE_SIZE = 0x00389000L;
+    static final long EXPECTED_STEAM_ENGINE_EP   = 0x002810B5L;
+    static final long EXPECTED_STEAM_GAME_SIZE   = 0x008A7000L;
+    static final long EXPECTED_STEAM_GAME_EP     = 0x004CCDBBL;
+
     private OgdPeRebaser() {}
 
     public static String describePeHeader(byte[] data) {
@@ -92,8 +97,22 @@ public final class OgdPeRebaser {
             }
             if (off < 0x100) return "short-file";
             String desc = describePeHeader(buf);
-            String mismatch = verifyV13Module(file.getName(), buf);
-            return desc + (mismatch == null ? " [v1.3.1.2-OK]" : " [MISMATCH]");
+            String mod = file.getName();
+            String mismatch = verifyV13Module(mod, buf);
+            if (mismatch == null) {
+                return desc + " [v1.3.1.2-GOG-OK]";
+            }
+            long peLong = u32(buf, 0x3C);
+            if (peLong >= 0 && peLong + 24L + 64L <= off) {
+                int opt = (int) peLong + 24;
+                long ep = u32(buf, opt + 16);
+                long sz = u32(buf, opt + 56);
+                if (("Engine.dll".equalsIgnoreCase(mod) && sz == EXPECTED_STEAM_ENGINE_SIZE && ep == EXPECTED_STEAM_ENGINE_EP)
+                        || ("Game.dll".equalsIgnoreCase(mod) && sz == EXPECTED_STEAM_GAME_SIZE && ep == EXPECTED_STEAM_GAME_EP)) {
+                    return desc + " [v1.3.1.2-Steam-OK]";
+                }
+            }
+            return desc + " [MISMATCH]";
         } catch (IOException ex) {
             return "read-err";
         }
