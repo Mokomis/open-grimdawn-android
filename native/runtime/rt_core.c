@@ -830,7 +830,7 @@ RtModule *rt_load_module(const char *path, const char *name, const X86FnEntry *f
         }
         if (!found_entry) {
             rt_fatal("binary version mismatch in %s: entry %#x not in lifted table "
-                     "(pe_ts=0x%08x/%s, size=%u, exports=%u) -- requires Grim Dawn v1.3.1.1 (GOG 2026-11-13)",
+                     "(pe_ts=0x%08x/%s, size=%u, exports=%u) -- requires Grim Dawn v1.3.1.2 (GOG 2026-11-13)",
                      m->name, m->entry, pe_ts, ts_buf, size, m->nexports);
         }
     }

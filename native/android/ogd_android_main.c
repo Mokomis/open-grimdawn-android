@@ -1324,7 +1324,7 @@ static void *ogd_guest_thread(void *arg)
 #ifdef OGD_STEAM_BUILD
     rt_log("OGD_APP SteamShip v1.3.1.2 (Steam build 26655545)");
 #else
-    rt_log("OGD_APP version=1.0.2 (expected Grim Dawn v1.3.1.1 GOG 2026-11-13)");
+    rt_log("OGD_APP GOG v1.3.1.2 (2026-11-13)");
 #endif
     {
         char infop[1024];
