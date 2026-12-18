@@ -362,6 +362,13 @@ static int init_vulkan(void) {
         pvkCmdBeginRendering = (PFN_vkCmdBeginRendering)pvkGetDeviceProcAddr(g_dev, "vkCmdBeginRenderingKHR");
     if (!pvkCmdEndRendering)
         pvkCmdEndRendering = (PFN_vkCmdEndRendering)pvkGetDeviceProcAddr(g_dev, "vkCmdEndRenderingKHR");
+    if (!pvkCmdBeginRendering || !pvkCmdEndRendering) {
+        logf_("VULKAN_UNSUPPORTED: driver %s (api %u.%u) lacks VK_KHR_dynamic_rendering; on Adreno GPUs switch to Turnip in Setup -> Vulkan Driver",
+              prop.deviceName, VK_API_VERSION_MAJOR(prop.apiVersion), VK_API_VERSION_MINOR(prop.apiVersion));
+        rt_fatal("Vulkan driver (%s, api %u.%u) lacks VK_KHR_dynamic_rendering. On Adreno GPUs, open Setup -> Vulkan Driver and switch to Turnip.",
+                 prop.deviceName, VK_API_VERSION_MAJOR(prop.apiVersion), VK_API_VERSION_MINOR(prop.apiVersion));
+        return 0;
+    }
     if (!pvkCmdBindVertexBuffers2)
         pvkCmdBindVertexBuffers2 = (PFN_vkCmdBindVertexBuffers2)pvkGetDeviceProcAddr(g_dev, "vkCmdBindVertexBuffers2EXT");
     if (g_map_alignment)
