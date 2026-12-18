@@ -1480,28 +1480,56 @@ static void u_rand(X86Ctx *ctx)
     u_rand_seed = u_rand_seed * 214013u + 2531011u;
     RET((u_rand_seed >> 16) & 0x7FFFu);
 }
+static inline void u_qsort_swap(uint8_t *arr, uint8_t *tmp, uint32_t sz, uint32_t a, uint32_t b)
+{
+    if (a == b) return;
+    uint8_t *pa = arr + (size_t)a * sz;
+    uint8_t *pb = arr + (size_t)b * sz;
+    memcpy(tmp, pa, sz);
+    memcpy(pa, pb, sz);
+    memcpy(pb, tmp, sz);
+}
+
+static void u_qsort_sift(X86Ctx *ctx, const X86Ctx *saved, uint32_t base, uint8_t *arr,
+                         uint8_t *tmp, uint32_t sz, uint32_t cmp, uint32_t root, uint32_t end)
+{
+    while (root * 2u + 1u < end) {
+        uint32_t child = root * 2u + 1u;
+        uint32_t swap_idx = root;
+
+        uint32_t args1[2] = { base + swap_idx * sz, base + child * sz };
+        int32_t c1 = (int32_t)rt_call(ctx, cmp, 2, args1);
+        *ctx = *saved;
+        if (c1 < 0) swap_idx = child;
+
+        if (child + 1u < end) {
+            uint32_t args2[2] = { base + swap_idx * sz, base + (child + 1u) * sz };
+            int32_t c2 = (int32_t)rt_call(ctx, cmp, 2, args2);
+            *ctx = *saved;
+            if (c2 < 0) swap_idx = child + 1u;
+        }
+        if (swap_idx == root) return;
+        u_qsort_swap(arr, tmp, sz, root, swap_idx);
+        root = swap_idx;
+    }
+}
+
 static void u_qsort(X86Ctx *ctx)
 {
     uint32_t base = A(0), num = A(1), sz = A(2), cmp = A(3);
-    if (num <= 1 || !sz || !cmp || !base) return;
+    if (num <= 1 || !sz || !cmp || base < 0x10000u) return;
+    if ((uint64_t)num * (uint64_t)sz > 0x80000000ull) return;
     uint8_t *tmp = malloc(sz);
+    if (!tmp) return;
     uint8_t *arr = rt_ptr(base);
     X86Ctx saved = *ctx;
-    for (uint32_t i = 1; i < num; i++) {
-        memcpy(tmp, arr + i * sz, sz);
-        int64_t j = (int64_t)i - 1;
-        uint32_t pivot_g = rt_heap_alloc(sz, 0);
-        memcpy(rt_ptr(pivot_g), tmp, sz);
-        while (j >= 0) {
-            uint32_t args[2] = { base + (uint32_t)j * sz, pivot_g };
-            int32_t c = (int32_t)rt_call(ctx, cmp, 2, args);
-            *ctx = saved;
-            if (c <= 0) break;
-            memcpy(arr + ((size_t)j + 1) * sz, arr + (size_t)j * sz, sz);
-            j--;
-        }
-        memcpy(arr + ((size_t)j + 1) * sz, tmp, sz);
-        rt_heap_free(pivot_g);
+
+    for (uint32_t start = num / 2u; start > 0; start--) {
+        u_qsort_sift(ctx, &saved, base, arr, tmp, sz, cmp, start - 1u, num);
+    }
+    for (uint32_t end = num; end > 1u; end--) {
+        u_qsort_swap(arr, tmp, sz, 0u, end - 1u);
+        u_qsort_sift(ctx, &saved, base, arr, tmp, sz, cmp, 0u, end - 1u);
     }
     free(tmp);
 }
