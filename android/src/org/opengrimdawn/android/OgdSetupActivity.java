@@ -31,6 +31,7 @@ import android.widget.TextView;
 
 import org.opengrimdawn.android.installer.OgdEditionInstaller;
 import org.opengrimdawn.android.installer.OgdEditionRegistry;
+import org.opengrimdawn.android.installer.steam.OgdSteamInstaller;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -70,6 +71,9 @@ public final class OgdSetupActivity extends Activity {
     static final String PREFS_NAME = "ogd_prefs";
     static final String PREF_GAME_ROOT = "game_root";
     static final String PREF_EDITION = "game_edition";
+    static final String PREF_INSTALL_SCHEMA = "install_schema";
+    static final int CURRENT_INSTALL_SCHEMA = 2;
+    private static final String LEGACY_SAVES_BACKUP_DIR = "_legacy_saves_backup";
     static final String EXTRA_GAME_ROOT = "game_root";
 
     private static final int STEP_EDITION = 1;
@@ -156,6 +160,9 @@ public final class OgdSetupActivity extends Activity {
 
     /* Wizard state */
     private boolean wizardMode;
+    private boolean upgradeMigrationRequired;
+    private boolean legacyInstallDetected;
+    private int legacySaveFileCount;
     private int wizardStep = STEP_EDITION;
     private OgdEditionInstaller selectedEdition = OgdEditionRegistry.defaultEnabled();
     private int selectedStorageIndex = 0;
@@ -324,7 +331,10 @@ public final class OgdSetupActivity extends Activity {
             return;
         }
 
-        if (!forceSetup && isBaseInstalled(selectedRoot)) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        boolean needsSchemaUpgrade = prefs.getInt(PREF_INSTALL_SCHEMA, 0) < CURRENT_INSTALL_SCHEMA;
+
+        if (!forceSetup && !needsSchemaUpgrade && isBaseInstalled(selectedRoot)) {
             saveGameRoot(this, selectedRoot);
             ApplicationExitInfo crash = OgdCrashReportActivity.findUnseenCrash(this);
             boolean startupCrash = OgdCrashReportActivity.wasStartupCrash(this);
@@ -345,7 +355,8 @@ public final class OgdSetupActivity extends Activity {
 
         gpuInfo = OgdGpuDetector.detect(launch);
         initStateFromDevice();
-        wizardMode = startWizard || !isBaseInstalled(selectedRoot);
+        upgradeMigrationRequired = needsSchemaUpgrade;
+        wizardMode = startWizard || needsSchemaUpgrade || !isBaseInstalled(selectedRoot);
         wizardStep = STEP_EDITION;
 
         buildShellLayout();
@@ -367,7 +378,7 @@ public final class OgdSetupActivity extends Activity {
                 renderUi();
                 return;
             }
-            if (isBaseInstalled(selectedRoot)) {
+            if (!upgradeMigrationRequired && isBaseInstalled(selectedRoot)) {
                 wizardMode = false;
                 renderUi();
                 return;
@@ -406,6 +417,37 @@ public final class OgdSetupActivity extends Activity {
         precompileShaders = readPrecompileSetting(selectedRoot);
         safeVulkanMode = readSafeVulkanSetting(selectedRoot);
         uiScaleChoice = readUiScaleSetting(selectedRoot);
+        detectLegacyState();
+    }
+
+    private void detectLegacyState() {
+        legacyInstallDetected = false;
+        legacySaveFileCount = 0;
+        if (storageTargets == null) return;
+        for (StorageTarget t : storageTargets) {
+            if (isBaseInstalled(t.dir)
+                    || new File(t.dir, "rebased").isDirectory()
+                    || new File(t.dir, "database").isDirectory()) {
+                legacyInstallDetected = true;
+            }
+            legacySaveFileCount += countFiles(new File(t.dir, SAVE_REL_PATH));
+            legacySaveFileCount += countFiles(new File(t.dir, LEGACY_SAVES_BACKUP_DIR));
+        }
+    }
+
+    private static int countFiles(File dir) {
+        if (dir == null || !dir.isDirectory()) return 0;
+        File[] list = dir.listFiles();
+        if (list == null) return 0;
+        int n = 0;
+        for (File f : list) {
+            if (f.isDirectory()) {
+                n += countFiles(f);
+            } else if (f.isFile() && !f.getName().endsWith(".part")) {
+                n++;
+            }
+        }
+        return n;
     }
 
     private void buildShellLayout() {
@@ -521,9 +563,23 @@ public final class OgdSetupActivity extends Activity {
     }
 
     private void renderStepEdition() {
-        TextView intro = makeInfoCard(
-                "Select which PC version of Grim Dawn you are installing.\n"
-                        + "Each edition installs into its own dedicated app folder so GOG and Steam builds stay cleanly separated.");
+        StringBuilder introText = new StringBuilder();
+        if (upgradeMigrationRequired) {
+            introText.append("Major Update Detected \u2014 Fresh Setup Required\n")
+                    .append("This update introduces separate GOG and Steam editions, new shader caches, and updated setup defaults. ")
+                    .append("Please complete setup once for the edition you want to play.");
+            if (legacySaveFileCount > 0) {
+                introText.append("\nExisting saves detected (").append(legacySaveFileCount)
+                        .append(" file(s)) \u2014 they will be backed up and restored automatically.");
+            }
+            if (legacyInstallDetected) {
+                introText.append("\nOld pre-update game files will be cleaned up automatically after installation succeeds.");
+            }
+            introText.append("\n\n");
+        }
+        introText.append("Select which PC version of Grim Dawn you are installing.\n")
+                .append("Each edition installs into its own dedicated app folder so GOG and Steam builds stay cleanly separated.");
+        TextView intro = makeInfoCard(introText.toString());
         stepContainer.addView(intro);
 
         LinearLayout cards = new LinearLayout(this);
@@ -547,7 +603,11 @@ public final class OgdSetupActivity extends Activity {
             btn.setEnabled(ed.isEnabled());
             if (ed.isEnabled()) {
                 btn.setOnClickListener(v -> {
-                    selectedEdition = ed;
+                    if (selectedEdition != ed) {
+                        selectedEdition = ed;
+                        primaryInspection = null;
+                        extraDlcInspection = null;
+                    }
                     saveEditionId(this, ed.id());
                     wizardStep = STEP_STORAGE;
                     renderUi();
@@ -559,7 +619,7 @@ public final class OgdSetupActivity extends Activity {
             cards.addView(btn, blp);
         }
 
-        if (isBaseInstalled(selectedRoot)) {
+        if (!upgradeMigrationRequired && isBaseInstalled(selectedRoot)) {
             Button backManage = new Button(this);
             backManage.setText("\u2190 Manage Existing Install");
             OgdDialogs.styleChoiceButton(backManage, false);
@@ -704,7 +764,10 @@ public final class OgdSetupActivity extends Activity {
         if (busy) stepStatusView.setText("Inspecting selected folder (no files copied yet)...");
 
         boolean targetAlreadyInstalled = isBaseInstalled(wizardTargetRoot());
-        boolean canContinue = !busy && ((primaryInspection != null && primaryInspection.valid) || targetAlreadyInstalled);
+        boolean steamMismatch = "steam".equals(selectedEdition.id())
+                && primaryInspection != null && !primaryInspection.versionMismatches.isEmpty();
+        boolean canContinue = !busy && ((primaryInspection != null && primaryInspection.valid && !steamMismatch)
+                || (primaryInspection == null && targetAlreadyInstalled));
         addWizardBackNextFooter(canContinue);
     }
 
@@ -739,7 +802,11 @@ public final class OgdSetupActivity extends Activity {
                 .append(formatSizeMB(primaryInspection.totalBytes)).append(")");
 
         if (!primaryInspection.versionMismatches.isEmpty()) {
-            sb.append("\n[WARNING] Binary version mismatch against GOG v1.3.1.1 (2026-11-13) \u2014 verify your PC patch version!");
+            sb.append("\n[WARNING] Binary version mismatch against ").append(selectedEdition.displayName())
+                    .append(" v1.3.1.2 (2026-11-13):");
+            for (String mismatch : primaryInspection.versionMismatches) {
+                sb.append("\n     ").append(mismatch);
+            }
         }
         if (extraDlcInspection != null && extraDlcInspection.valid) {
             sb.append("\n[+DLC] Additional DLC folder queued: ").append(extraDlcInspection.copyPlan.size())
@@ -937,6 +1004,12 @@ public final class OgdSetupActivity extends Activity {
         sum.append("Shader Precompilation: ").append(precompileShaders ? "On (first launch)" : "Off (manual in-game)");
         if (queuedSaveTreeUri != null) {
             sum.append('\n').append("Save Restore: ").append(queuedSaveSummary);
+        } else if (legacySaveFileCount > 0) {
+            sum.append('\n').append("Legacy Saves: ").append(legacySaveFileCount)
+                    .append(" file(s) will be backed up & restored automatically");
+        }
+        if (legacyInstallDetected) {
+            sum.append('\n').append("Legacy Cleanup: Old pre-update game files will be removed after install completes");
         }
 
         stepContainer.addView(makeInfoCard(sum.toString()));
@@ -1505,15 +1578,21 @@ public final class OgdSetupActivity extends Activity {
                     return info;
                 }
                 info.peDocs[m] = pe;
-                if ("Engine.dll".equalsIgnoreCase(mods[m]) || "Game.dll".equalsIgnoreCase(mods[m])) {
+                boolean showDetail = "Engine.dll".equalsIgnoreCase(mods[m]) || "Game.dll".equalsIgnoreCase(mods[m]);
+                boolean verifyAll = "steam".equals(edition.id());
+                if (showDetail || verifyAll) {
                     try {
                         byte[] raw = readDocBytes(cr, treeUri, pe.id);
                         String desc = OgdPeRebaser.describePeHeader(raw);
                         String mismatch = edition.verifyModule(mods[m], raw);
-                        info.binaryDetails.add(mods[m] + ": " + desc + (mismatch == null ? " [OK]" : " [MISMATCH]"));
+                        if (showDetail || mismatch != null) {
+                            info.binaryDetails.add(mods[m] + ": " + desc + (mismatch == null ? " [OK]" : " [MISMATCH]"));
+                        }
                         if (mismatch != null) info.versionMismatches.add(mismatch);
                     } catch (IOException ex) {
-                        info.binaryDetails.add(mods[m] + ": read failed");
+                        if (showDetail || verifyAll) {
+                            info.binaryDetails.add(mods[m] + ": read failed");
+                        }
                     }
                 }
             }
@@ -1622,34 +1701,60 @@ public final class OgdSetupActivity extends Activity {
                         copyDocFile(getContentResolver(), job.treeUri, docId, outFile, buf);
                     }
                 }
+                if ("steam".equals(selectedEdition.id())) {
+                    File importing = new File(targetRoot, ".importing");
+                    if (importing.exists()) {
+                        if (!hasFileCI(targetRoot, "database", "database.arz")
+                                || findDirCI(targetRoot, "resources") == null) {
+                            throw new IOException("Missing Steam database or resources");
+                        }
+                        if (!importing.delete()) {
+                            throw new IOException("Incomplete Steam install");
+                        }
+                    }
+                }
 
-                /* Phase 3: Save restore */
+                /* Phase 3: Save restore + legacy save preservation */
                 if (queuedSaveTreeUri != null && !queuedSavePlan.isEmpty()) {
                     File saveDir = new File(targetRoot, SAVE_REL_PATH);
                     int st = queuedSavePlan.size();
                     for (int i = 0; i < st; ++i) {
                         String[] item = queuedSavePlan.get(i);
                         String rel = item[1].startsWith("/") ? item[1].substring(1) : item[1];
-                        int pct = 920 + ((i + 1) * 60) / st;
+                        int pct = 920 + ((i + 1) * 50) / st;
                         updateInstallProgress(pct, String.format(Locale.ROOT,
                                 "Restoring saves %d/%d: %s", i + 1, st, rel));
                         copyDocFile(getContentResolver(), queuedSaveTreeUri, item[0], new File(saveDir, rel), buf);
                     }
                 }
+                updateInstallProgress(975, "Preserving & restoring existing saves...");
+                rescueAndRestoreLegacySaves(targetRoot, buf);
 
-                /* Phase 4: Persist config & paths */
-                updateInstallProgress(990, "Saving configuration...");
+                /* Phase 4: Persist config, paths, schema, and clean up old pre-update files */
+                updateInstallProgress(985, "Saving configuration...");
                 writeScalingSettings(targetRoot, precompileShaders, safeVulkanMode);
                 writeUiScaleSetting(targetRoot, uiScaleChoice);
                 selectedRoot = targetRoot;
                 saveGameRoot(this, targetRoot);
                 saveEditionId(this, selectedEdition.id());
+                if (isBaseInstalled(targetRoot)) {
+                    if (legacyInstallDetected) {
+                        updateInstallProgress(995, "Cleaning up old pre-update files...");
+                        cleanupLegacyRootFiles(targetRoot);
+                    }
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                            .edit()
+                            .putInt(PREF_INSTALL_SCHEMA, CURRENT_INSTALL_SCHEMA)
+                            .apply();
+                }
 
                 updateInstallProgress(1000, "Installation complete! Tap Play Grim Dawn to launch.");
                 mainHandler.post(() -> {
                     busy = false;
                     installFinished = true;
                     installSucceeded = true;
+                    upgradeMigrationRequired = false;
+                    legacyInstallDetected = false;
                     renderUi();
                 });
             } catch (Exception ex) {
@@ -1672,17 +1777,33 @@ public final class OgdSetupActivity extends Activity {
         File rebasedDir = new File(destRoot, "rebased");
         StringBuilder installInfo = new StringBuilder();
         installInfo.append("edition=").append(edition.displayName()).append(" (").append(job.editionLabel).append(')');
+        boolean isSteam = "steam".equals(edition.id());
+        byte[][] prepared = new byte[mods.length][];
         for (int m = 0; m < mods.length; ++m) {
             String modName = mods[m];
             int pct = startPct + ((m + 1) * (endPct - startPct)) / mods.length;
             updateInstallProgress(pct, String.format(Locale.ROOT,
                     "[%s] Rebasing 32-bit binary %d/%d: %s", edition.displayName(), m + 1, mods.length, modName));
             byte[] raw = readDocBytes(cr, job.treeUri, job.peDocs[m].id);
+            if (isSteam) {
+                String mismatch = edition.verifyModule(modName, raw);
+                if (mismatch != null) throw new IOException(mismatch);
+            }
             if ("Engine.dll".equalsIgnoreCase(modName) || "Game.dll".equalsIgnoreCase(modName)) {
                 installInfo.append(" | ").append(modName).append('=').append(OgdPeRebaser.describePeHeader(raw));
             }
             byte[] rebased = OgdPeRebaser.rebasePe32(raw, bases[m]);
-            writeBytesAtomic(new File(rebasedDir, modName), rebased);
+            if (isSteam) {
+                OgdSteamInstaller.verifyPrepared(m, rebased);
+            }
+            prepared[m] = rebased;
+        }
+        if (isSteam) {
+            if (!"steam".equals(destRoot.getName())) throw new IOException("Steam folder required");
+            writeBytesAtomic(new File(destRoot, ".importing"), new byte[]{1});
+        }
+        for (int m = 0; m < mods.length; ++m) {
+            writeBytesAtomic(new File(rebasedDir, mods[m]), prepared[m]);
         }
         writeBytesAtomic(new File(destRoot, "install_info.txt"),
                 (installInfo.toString() + "\n").getBytes(StandardCharsets.UTF_8));
@@ -2073,8 +2194,11 @@ public final class OgdSetupActivity extends Activity {
     private static void writeUiScaleSetting(File root, String uiScale) throws IOException {
         if (root == null) return;
         updateIniKeys(new File(root, OPTIONS_REL_PATH),
-                new String[]{"uiScale", "setupComplete", "cloudSaving", "gamepadSupport", "maxResourceThreads"},
-                new String[]{uiScale, "true", "false", "true", "4"});
+                new String[]{
+                        "uiScale", "setupComplete", "cloudSaving", "gamepadSupport",
+                        "maxResourceThreads", "v1200FirstRun", "v1300FirstRun", "gdx3FirstRun"
+                },
+                new String[]{uiScale, "true", "false", "true", "4", "false", "false", "false"});
     }
 
     private static void updateIniKeys(File ini, String[] keys, String[] values) throws IOException {
@@ -2323,6 +2447,115 @@ public final class OgdSetupActivity extends Activity {
         }
     }
 
+    private void rescueAndRestoreLegacySaves(File targetRoot, byte[] buf) throws IOException {
+        if (storageTargets == null || targetRoot == null) return;
+        for (StorageTarget t : storageTargets) {
+            File legacySaves = new File(t.dir, SAVE_REL_PATH);
+            File backupDir = new File(t.dir, LEGACY_SAVES_BACKUP_DIR);
+            if (legacySaves.isDirectory() && countFiles(legacySaves) > 0) {
+                copyDirVerify(legacySaves, backupDir, false, buf);
+            }
+            if (queuedSaveTreeUri == null && backupDir.isDirectory() && countFiles(backupDir) > 0) {
+                copyDirVerify(backupDir, new File(targetRoot, SAVE_REL_PATH), false, buf);
+            }
+        }
+    }
+
+    private void cleanupLegacyRootFiles(File targetRoot) {
+        if (storageTargets == null || !isBaseInstalled(targetRoot)) return;
+        String[] legacyDirs = {
+                "rebased", "database", "resources", "video", "mods", "dlc",
+                "survivalmode1", "survivalmode2", "survivalmode3",
+                "gdx1", "gdx2", "gdx3", "localization"
+        };
+        String[] legacyFiles = {
+                "install_info.txt", "scaling.ini", "pc-runtime.log", "ogd_vulkan.log",
+                "dxbc-spirv-cache-v1.bin", "dxbc-spirv-cache-v2.bin", "shader-recipes-v1.bin"
+        };
+        for (StorageTarget t : storageTargets) {
+            for (String d : legacyDirs) {
+                File dir = new File(t.dir, d);
+                if (dir.isDirectory()) deleteRecursive(dir);
+            }
+            File legacyUsers = new File(t.dir, "Users");
+            if (legacyUsers.isDirectory()) {
+                File legacySaves = new File(t.dir, SAVE_REL_PATH);
+                File backupDir = new File(t.dir, LEGACY_SAVES_BACKUP_DIR);
+                if (!legacySaves.isDirectory() || countFiles(legacySaves) == 0 || countFiles(backupDir) > 0) {
+                    deleteRecursive(legacyUsers);
+                }
+            }
+            for (String f : legacyFiles) {
+                File file = new File(t.dir, f);
+                if (file.isFile()) file.delete();
+            }
+            File[] rootEntries = t.dir.listFiles();
+            if (rootEntries != null) {
+                for (File entry : rootEntries) {
+                    if (!entry.isFile()) continue;
+                    String low = entry.getName().toLowerCase(Locale.ROOT);
+                    if (low.endsWith(".dlc")
+                            || (low.startsWith("vulkan-pipeline-cache-") && low.endsWith(".bin"))) {
+                        entry.delete();
+                    }
+                }
+            }
+        }
+    }
+
+    private static int copyDirVerify(File srcDir, File dstDir, boolean overwrite, byte[] buf) throws IOException {
+        if (srcDir == null || !srcDir.isDirectory()) return 0;
+        File[] list = srcDir.listFiles();
+        if (list == null) return 0;
+        int copied = 0;
+        for (File f : list) {
+            File target = new File(dstDir, f.getName());
+            if (f.isDirectory()) {
+                copied += copyDirVerify(f, target, overwrite, buf);
+            } else if (f.isFile() && !f.getName().endsWith(".part")) {
+                if (!overwrite && target.isFile() && target.length() == f.length()) {
+                    copied++;
+                    continue;
+                }
+                if (target.getParentFile() != null && !target.getParentFile().exists()
+                        && !target.getParentFile().mkdirs()) {
+                    throw new IOException("Cannot create save folder " + target.getParentFile());
+                }
+                File tmp = new File(target.getParentFile(), target.getName() + ".part");
+                try (FileInputStream in = new FileInputStream(f);
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                if (tmp.length() != f.length()) {
+                    tmp.delete();
+                    throw new IOException("Save backup size mismatch for " + f.getName());
+                }
+                if (target.exists() && !target.delete()) {
+                    throw new IOException("Cannot replace save file " + target);
+                }
+                if (!tmp.renameTo(target)) {
+                    throw new IOException("Cannot finalize save file " + target);
+                }
+                copied++;
+            }
+        }
+        return copied;
+    }
+
+    private static boolean deleteRecursive(File f) {
+        if (f == null || !f.exists()) return true;
+        if (f.isDirectory()) {
+            File[] list = f.listFiles();
+            if (list != null) {
+                for (File c : list) deleteRecursive(c);
+            }
+        }
+        return f.delete();
+    }
+
     private static void writeBytesAtomic(File outFile, byte[] data) throws IOException {
         File parent = outFile.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
@@ -2341,6 +2574,7 @@ public final class OgdSetupActivity extends Activity {
     }
 
     static boolean isBaseInstalled(File root) {
+        if (root == null || new File(root, ".importing").exists()) return false;
         if (!hasFileCI(root, "database", "database.arz")) return false;
         for (String mod : OgdPeRebaser.REQUIRED_MODULES) {
             if (!hasFileCI(root, "rebased", mod)) return false;
@@ -2391,10 +2625,49 @@ public final class OgdSetupActivity extends Activity {
         return cur != null;
     }
 
+    private boolean checkingSteam;
+
     private void launchGame() {
+        if (selectedRoot != null && "steam".equalsIgnoreCase(selectedRoot.getName())) {
+            if (checkingSteam) return;
+            checkingSteam = true;
+            final File root = selectedRoot;
+            executor.execute(() -> {
+                try {
+                    OgdSteamInstaller.checkInstalled(root);
+                    mainHandler.post(() -> {
+                        checkingSteam = false;
+                        if (!isFinishing() && !isDestroyed() && root.equals(selectedRoot)) {
+                            launchVerifiedGame();
+                        }
+                    });
+                } catch (IOException e) {
+                    mainHandler.post(() -> {
+                        checkingSteam = false;
+                        if (isFinishing() || isDestroyed()) return;
+                        new AlertDialog.Builder(this)
+                                .setTitle("Check the Steam installation")
+                                .setMessage(e.getMessage())
+                                .setPositiveButton("Open setup", (d, w) -> {
+                                    startActivity(new Intent(this, OgdSetupActivity.class)
+                                            .putExtra("force_setup", true)
+                                            .putExtra("start_wizard", true));
+                                    finish();
+                                })
+                                .setNegativeButton("Close", (d, w) -> finish())
+                                .show();
+                    });
+                }
+            });
+            return;
+        }
+        launchVerifiedGame();
+    }
+
+    private void launchVerifiedGame() {
         saveGameRoot(this, selectedRoot);
         OgdCrashReportActivity.markLaunchStarted(this);
-        Intent intent = new Intent(this, OgdActivity.class);
+        Intent intent = new Intent(this, OgdActivity.activityClassForRoot(selectedRoot));
         if (selectedRoot != null) {
             intent.putExtra(EXTRA_GAME_ROOT, selectedRoot.getAbsolutePath());
         }

@@ -4,6 +4,12 @@
 
 # Open Grim Dawn (Android)
 
+> **Major changes!**
+>
+> It turns out that I essentially needed to support both the Steam and GOG versions separately, which means different installers behind the scenes. The previous one mixed files and that led to problems.
+>
+> The new installer has a Wizard and will ask you to choose which version of the game you are installing from. Any game saves should remain unaffected.
+
 Android compatibility runtime and native Vulkan renderer for **Grim Dawn**, built with static x86-to-ARM64 binary translation, a native Direct3D 11 → Vulkan 1.1/1.2/1.3 graphics backend, XInput gamepad & virtual mouse controls, an in-game Dear ImGui settings overlay, custom UI font support, and POSIX LAN multiplayer.
 
 > **Legal Notice:** Open Grim Dawn contains **zero** copyrighted Grim Dawn assets, databases, shaders, audio, or executables. You must supply your own legitimately owned PC copy of Grim Dawn (**Steam or GOG**, patched to **`v1.3`**).
