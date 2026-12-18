@@ -146,6 +146,10 @@ static VkPipeline build_pipeline(const pipe_key *k, VkPipelineLayout layout, VkP
         st[1].module = shader_module_for(k->ps, (int)k->use_regions, (int)k->use_motion);
         st[1].pName = "main";
     }
+    if (!layout || !st[0].module || (k->ps && !st[1].module)) {
+        logf_("pipeline skipped: null shader module or layout");
+        return VK_NULL_HANDLE;
+    }
     /* Vertex attributes: the layout's elements matched to the shader's inputs by semantic. */
     for (i = 0; k->layout && i < (uint32_t)k->vs->info.input_count; i++) {
         const oa_sig_element *in = &k->vs->info.inputs[i];
@@ -153,12 +157,14 @@ static VkPipeline build_pipeline(const pipe_key *k, VkPipelineLayout layout, VkP
         for (j = 0; j < (uint32_t)k->layout->n; j++) {
             const oa_elem *e = &k->layout->e[j];
             if (e->index == in->semantic_index && !_stricmp(e->name, in->name)) {
-                va[na].location = in->reg;
-                va[na].binding = e->slot;
-                va[na].format = dx_format(e->fmt).vk;
-                va[na].offset = e->offset;
-                na++;
-                if (!(seen >> e->slot & 1)) {
+                if (na < 32) {
+                    va[na].location = in->reg;
+                    va[na].binding = e->slot;
+                    va[na].format = dx_format(e->fmt).vk;
+                    va[na].offset = e->offset;
+                    na++;
+                }
+                if (e->slot < 16 && !(seen >> e->slot & 1) && nb < 16) {
                     seen |= 1u << e->slot;
                     vb[nb].binding = e->slot;
                     vb[nb].stride = 0;

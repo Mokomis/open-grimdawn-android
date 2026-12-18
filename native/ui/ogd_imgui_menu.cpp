@@ -23,6 +23,9 @@ void ogd_android_open_url(const char *url) __attribute__((weak));
 void ogd_apply_ui_font(int font_id) __attribute__((weak));
 int  ogd_vmouse_get(float *out_x, float *out_y) __attribute__((weak));
 void ogd_vmouse_set(int enabled) __attribute__((weak));
+void ogd_android_get_mouse(int *x, int *y, unsigned char buttons[3]) __attribute__((weak));
+int  ogd_get_buf_width(void) __attribute__((weak));
+int  ogd_get_buf_height(void) __attribute__((weak));
 const char *ogd_vk_driver_label(void) __attribute__((weak));
 const char *ogd_vk_driver_reported(void) __attribute__((weak));
 void ogd_android_get_driver_list(char *out, size_t cap) __attribute__((weak));
@@ -96,6 +99,9 @@ struct MenuSettings {
     int safe_vulkan = 0;    /* 0=auto-tuned, 1=conservative Vulkan fallbacks */
     int rumble_mode = 2;    /* 0=off, 1=hits only, 2=combat & actions */
     int rumble_strength = 1; /* 0=low, 1=medium, 2=high */
+    int show_fps = 0;        /* 0/1 */
+    int hide_corner_pills = 0; /* 0/1 */
+    int always_show_cursor = 0; /* 0/1 */
 };
 
 struct Telemetry {
@@ -255,6 +261,12 @@ void load_settings_from_ini() {
                 cfg.rumble_strength = atoi(v);
                 if (cfg.rumble_strength < 0) cfg.rumble_strength = 0;
                 if (cfg.rumble_strength > 2) cfg.rumble_strength = 2;
+            } else if (!strcasecmp(k, "show_fps")) {
+                cfg.show_fps = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
+            } else if (!strcasecmp(k, "hide_corner_pills")) {
+                cfg.hide_corner_pills = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
+            } else if (!strcasecmp(k, "always_show_cursor")) {
+                cfg.always_show_cursor = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
             }
         }
         fclose(f);
@@ -303,6 +315,9 @@ void save_settings_to_ini() {
         fprintf(f, "safe_vulkan = %d\n", g_cfg.safe_vulkan ? 1 : 0);
         fprintf(f, "rumble_mode = %d\n", g_cfg.rumble_mode);
         fprintf(f, "rumble_strength = %d\n", g_cfg.rumble_strength);
+        fprintf(f, "show_fps = %d\n", g_cfg.show_fps ? 1 : 0);
+        fprintf(f, "hide_corner_pills = %d\n", g_cfg.hide_corner_pills ? 1 : 0);
+        fprintf(f, "always_show_cursor = %d\n", g_cfg.always_show_cursor ? 1 : 0);
         fclose(f);
         if (f) rename(tmp, path);
     }
@@ -510,6 +525,50 @@ void draw_moving_progress_bar(float frac, bool running, float height, const char
             }
         }
     }
+}
+
+void draw_gold_cursor(float vx, float vy) {
+    ImDrawList *fg = ImGui::GetForegroundDrawList();
+    const ImVec2 outline[4] = {
+        ImVec2(vx - 1.0f, vy - 1.0f),
+        ImVec2(vx - 1.0f, vy + 28.0f),
+        ImVec2(vx + 8.5f, vy + 21.0f),
+        ImVec2(vx + 20.5f, vy + 20.5f),
+    };
+    const ImVec2 fill[4] = {
+        ImVec2(vx, vy),
+        ImVec2(vx, vy + 25.0f),
+        ImVec2(vx + 8.0f, vy + 18.5f),
+        ImVec2(vx + 18.0f, vy + 18.0f),
+    };
+    fg->AddConvexPolyFilled(outline, 4, IM_COL32(16, 12, 8, 235));
+    fg->AddConvexPolyFilled(fill, 4, IM_COL32(246, 212, 120, 255));
+}
+
+void draw_fps_pill() {
+    char label[32];
+    snprintf(label, sizeof(label), "%.1f FPS", g_stats.fps);
+    float w = ImGui::CalcTextSize(label).x + 28.0f;
+    if (w < 118.0f) w = 118.0f;
+    float x = g_cfg.hide_corner_pills ? kPillX : (kPillX + kPillW + 12.0f);
+
+    ImGui::SetNextWindowPos(ImVec2(x, kPillY), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(w, kPillH), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 8.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.07f, 0.06f, 0.68f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.58f, 0.42f, 0.18f, 0.72f));
+
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
+                             ImGuiWindowFlags_NoInputs;
+    if (ImGui::Begin("##OgdFpsPill", nullptr, flags)) {
+        ImGui::TextColored(ImVec4(0.96f, 0.86f, 0.56f, 1.0f), "%s", label);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
 }
 
 void draw_precompile_pill() {
@@ -726,6 +785,18 @@ void draw_graphics_tab() {
     ImGui::TextWrapped("Software BCn fallback engages automatically on GPUs lacking hardware BC support.");
     ImGui::PopStyleColor();
 
+    ImGui::Separator();
+    bool show_fps = g_cfg.show_fps != 0;
+    if (ImGui::Checkbox("Show On-Screen FPS Counter", &show_fps)) {
+        g_cfg.show_fps = show_fps ? 1 : 0;
+        changed = true;
+    }
+    bool hide_pills = g_cfg.hide_corner_pills != 0;
+    if (ImGui::Checkbox("Hide Top-Corner Menu & Update Pills (Use L3+R3)", &hide_pills)) {
+        g_cfg.hide_corner_pills = hide_pills ? 1 : 0;
+        changed = true;
+    }
+
     if (changed) save_settings_to_ini();
 }
 
@@ -744,6 +815,11 @@ void draw_camera_input_tab() {
     bool vm = ogd_vmouse_get ? (ogd_vmouse_get(nullptr, nullptr) != 0) : false;
     if (ImGui::Checkbox("Virtual Mouse Mode (R3 Toggle)", &vm)) {
         if (ogd_vmouse_set) ogd_vmouse_set(vm ? 1 : 0);
+    }
+    bool overlay_cursor = g_cfg.always_show_cursor != 0;
+    if (ImGui::Checkbox("Overlay Cursor (Fixes Steam Disappearing Cursor)", &overlay_cursor)) {
+        g_cfg.always_show_cursor = overlay_cursor ? 1 : 0;
+        save_settings_to_ini();
     }
 
     ImGui::Separator();
@@ -1168,21 +1244,7 @@ void draw_menu_overlay() {
 
     float vx = 0.0f, vy = 0.0f;
     if (ogd_vmouse_get && ogd_vmouse_get(&vx, &vy)) {
-        ImDrawList *fg = ImGui::GetForegroundDrawList();
-        const ImVec2 outline[4] = {
-            ImVec2(vx - 1.0f, vy - 1.0f),
-            ImVec2(vx - 1.0f, vy + 28.0f),
-            ImVec2(vx + 8.5f, vy + 21.0f),
-            ImVec2(vx + 20.5f, vy + 20.5f),
-        };
-        const ImVec2 fill[4] = {
-            ImVec2(vx, vy),
-            ImVec2(vx, vy + 25.0f),
-            ImVec2(vx + 8.0f, vy + 18.5f),
-            ImVec2(vx + 18.0f, vy + 18.0f),
-        };
-        fg->AddConvexPolyFilled(outline, 4, IM_COL32(16, 12, 8, 235));
-        fg->AddConvexPolyFilled(fill, 4, IM_COL32(246, 212, 120, 255));
+        draw_gold_cursor(vx, vy);
     }
 }
 
@@ -1311,6 +1373,12 @@ int ogd_imgui_on_touch(int action, int x, int y, int view_w, int view_h) {
     float sy = (view_h > 0) ? ((float)y * (float)g_fb_h / (float)view_h) : (float)y;
 
     if (!g_open) {
+        if (g_cfg.hide_corner_pills) {
+            g_pill_tracking = false;
+            g_update_pill_tracking = false;
+            pthread_mutex_unlock(&g_lock);
+            return 0;
+        }
         bool in_pill = (sx >= kPillX - 10.0f && sx <= kPillX + kPillW + 14.0f &&
                         sy >= kPillY - 10.0f && sy <= kPillY + kPillH + 14.0f);
         if (action == AMOTION_EVENT_ACTION_DOWN && in_pill) {
@@ -1501,10 +1569,25 @@ int ogd_imgui_build_c_frame(OgdImFrame *out_frame) {
     if (g_open) {
         draw_menu_overlay();
     } else {
-        draw_pill();
+        if (!g_cfg.hide_corner_pills) {
+            draw_pill();
+        }
+        if (g_cfg.show_fps) {
+            draw_fps_pill();
+        }
         draw_precompile_pill();
-        if (!g_in_game && g_update_label[0] != '\0' && draw_update_pill()) {
+        if (!g_cfg.hide_corner_pills && !g_in_game && g_update_label[0] != '\0' && draw_update_pill()) {
             snprintf(url_to_open, sizeof(url_to_open), "%s", g_update_url);
+        }
+        if (g_cfg.always_show_cursor && !(ogd_vmouse_get && ogd_vmouse_get(nullptr, nullptr)) &&
+            ogd_android_get_mouse) {
+            int mx = 0, my = 0;
+            ogd_android_get_mouse(&mx, &my, nullptr);
+            int bw = ogd_get_buf_width ? ogd_get_buf_width() : g_fb_w;
+            int bh = ogd_get_buf_height ? ogd_get_buf_height() : g_fb_h;
+            float cx = (bw > 0) ? ((float)mx * (float)g_fb_w / (float)bw) : (float)mx;
+            float cy = (bh > 0) ? ((float)my * (float)g_fb_h / (float)bh) : (float)my;
+            draw_gold_cursor(cx, cy);
         }
     }
     if (active_font) ImGui::PopFont();
