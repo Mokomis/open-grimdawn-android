@@ -13,7 +13,6 @@
 2. **Clean plugin isolation:** `Grim Dawn.exe`, `Engine.dll`, and `Game.dll` have **zero direct Direct3D, DirectInput, or DirectSound imports**. All graphics, input, and audio pass through three tiny plugin DLLs (`Direct3D11.dll` 115 KB, `DirectInput.dll` 44 KB, `DS8Sound.dll` 39 KB).
 3. **31,409+ exported C++ symbols:** `Engine.dll` (6,293 exports) and `Game.dll` (25,116 exports) expose full C++ mangled class/method names. This enables **symbol-based hooking and automated re-lifting** across future 1.3.x patches instead of brittle raw offsets.
 4. **Zero TLS callbacks & full relocation tables:** All 6 core PE32 modules have `tls_cbs = 0` and `reloc = True`, making deterministic non-overlapping rebasing in a single 32-bit guest address space straightforward.
-5. **High reuse from `open-amalur-android`:** The 32-bit x86 translator (`translator/`), Win32 threading/sync/file host, `oa_dxbc.c` + `oa_vk_*` D3D11-to-Vulkan backend, XInput adapter, and offline Steam callback stubs map almost 1:1 onto Grim Dawn's external surface.
 
 ---
 
