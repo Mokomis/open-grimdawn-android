@@ -334,12 +334,25 @@ static VkResult present_ensure_window(oa_chain *s,ANativeWindow *window,uint64_t
     logf_("WINDOW attached generation=%llu window=%p new_surface=%p",(unsigned long long)generation,(void*)window,(void*)s->surface);
     return VK_SUCCESS;
 }
+static void present_idle_and_detach_surface(oa_chain *s)
+{
+    if (s->surface == VK_NULL_HANDLE) return;
+    if (g_ctx) end_rendering(g_ctx);
+    EnterCriticalSection(&g_lock);
+    pvkQueueWaitIdle(g_queue);
+    LeaveCriticalSection(&g_lock);
+    present_detach_surface(s);
+}
 static void present_chain_release(oa_chain *s)
 {
+    uint64_t generation;
+    oa_android_present_lock(&generation);
+    (void)generation;
     oa_chain **at=&g_present_chains;
     while(*at && *at!=s)at=&(*at)->present_next;
     if(*at)*at=s->present_next;
-    present_detach_surface(s);
+    present_idle_and_detach_surface(s);
+    oa_android_present_unlock();
     if(s->back)o_release(&s->back->o);
 }
 
@@ -364,11 +377,28 @@ static HRESULT COM f_create_chain(obj *f, obj *device, const DXGI_SWAP_CHAIN_DES
     extern int oa_present_headroom_mailbox;
     s->mailbox_requested=oa_present_headroom_mailbox;
     s->w=desc->BufferDesc.Width;s->h=desc->BufferDesc.Height;s->fmt=desc->BufferDesc.Format;s->hwnd=desc->OutputWindow;
+    if (!s->w || !s->h) {
+        UINT sw = 0, sh = 0;
+        dxgi_screen_size(&sw, &sh);
+        if (!s->w) s->w = sw;
+        if (!s->h) s->h = sh;
+    }
     region_ceiling_width = s->w;
     region_ceiling_height = s->h;
     render_region_level = OA_RESOLUTION_FULL;
     uint64_t generation;
     ANativeWindow *window=oa_android_present_lock(&generation);
+    if (window) {
+        for (oa_chain *prev = g_present_chains; prev; prev = prev->present_next) {
+            if (prev->native_window == window && prev->surface != VK_NULL_HANDLE) {
+                if (!s->swap_fmt && prev->swap_fmt) s->swap_fmt = prev->swap_fmt;
+                logf_("WINDOW detaching prior swapchain %p before creating new swapchain %ux%u",
+                      (void *)prev, s->w, s->h);
+                present_idle_and_detach_surface(prev);
+                break;
+            }
+        }
+    }
     VkResult attached=present_ensure_window(s,window,generation);
     if(attached==VK_SUCCESS)attached=create_swapchain(s);
     oa_android_present_unlock();
