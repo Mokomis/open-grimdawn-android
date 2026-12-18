@@ -99,6 +99,7 @@ def main() -> None:
         common.append("-DOGD_STEAM_BUILD=1")
     inc_common = [
         "-I", str(REPO / "native/runtime"),
+        "-I", str(REPO / "native/third_party"),
         "-I", str(REPO / "native/third_party/lua-5.1.5"),
         "-I", str(REPO / "native/vulkan"),
         "-I", str(REPO / "native/ui"),
@@ -128,6 +129,7 @@ def main() -> None:
         ("ogd_win32_stubs.o",  REPO / "native/runtime/ogd_win32_stubs.c"),
         ("ogd_winsock.o",      REPO / "native/runtime/ogd_winsock.c"),
         ("ogd_dsound.o",       REPO / "native/runtime/ogd_dsound.c"),
+        ("ogd_vorbis.o",       REPO / "native/runtime/ogd_vorbis.c"),
         ("ogd_lua51.o",        REPO / "native/runtime/ogd_lua51.c"),
         ("ogd_d3dcompile.o",   REPO / "native/vulkan/ogd_d3dcompile.c"),
         ("oa_dxbc.o",          REPO / "native/runtime/oa_dxbc.c"),

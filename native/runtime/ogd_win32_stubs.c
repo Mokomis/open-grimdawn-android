@@ -1597,8 +1597,13 @@ static void sr_send(X86Ctx *ctx) { (void)ctx; RET(1); }
 
 /* ---- Audio / Image / Vorbis / ZlibWAPI ---- */
 #include "ogd_freeimage.inc"
-static void ov_ret0(X86Ctx *ctx) { (void)ctx; RET(0); }
-static void ov_ret_m1(X86Ctx *ctx) { (void)ctx; RET((uint32_t)-1); }
+extern void ogd_ov_clear(X86Ctx *ctx);
+extern void ogd_ov_info(X86Ctx *ctx);
+extern void ogd_ov_open_callbacks(X86Ctx *ctx);
+extern void ogd_ov_pcm_total(X86Ctx *ctx);
+extern void ogd_ov_read(X86Ctx *ctx);
+extern void ogd_ov_time_seek(X86Ctx *ctx);
+extern void ogd_ov_time_tell(X86Ctx *ctx);
 static void z_adler32(X86Ctx *ctx)
 {
     uLong a = adler32(A(0), A(1) ? (const Bytef *)rt_ptr(A(1)) : NULL, A(2));
@@ -2401,13 +2406,13 @@ static const HleDef ogd_win32_defs[] = {
     {"freeimage.dll", "_FreeImage_OpenMemory@8", fi_OpenMemory, 2},
     {"freeimage.dll", "_FreeImage_Save@16", fi_Save, 4},
     {"freeimage.dll", "_FreeImage_Unload@4", fi_Unload, 1},
-    {"libvorbisfile.dll", "ov_clear", ov_ret0, 0},
-    {"libvorbisfile.dll", "ov_info", ov_ret0, 0},
-    {"libvorbisfile.dll", "ov_open_callbacks", ov_ret_m1, 0},
-    {"libvorbisfile.dll", "ov_pcm_total", ov_ret0, 0},
-    {"libvorbisfile.dll", "ov_read", ov_ret0, 0},
-    {"libvorbisfile.dll", "ov_time_seek", ov_ret_m1, 0},
-    {"libvorbisfile.dll", "ov_time_tell", ov_ret0, 0},
+    {"libvorbisfile.dll", "ov_clear", ogd_ov_clear, 0},
+    {"libvorbisfile.dll", "ov_info", ogd_ov_info, 0},
+    {"libvorbisfile.dll", "ov_open_callbacks", ogd_ov_open_callbacks, 0},
+    {"libvorbisfile.dll", "ov_pcm_total", ogd_ov_pcm_total, 0},
+    {"libvorbisfile.dll", "ov_read", ogd_ov_read, 0},
+    {"libvorbisfile.dll", "ov_time_seek", ogd_ov_time_seek, 0},
+    {"libvorbisfile.dll", "ov_time_tell", ogd_ov_time_tell, 0},
     {"zlibwapi.dll", "#1", z_adler32, 3},
     {"zlibwapi.dll", "#26", z_uncompress, 4},
     {"zlibwapi.dll", "#39", z_compress2, 5},
