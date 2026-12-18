@@ -404,10 +404,7 @@ public final class OgdSetupActivity extends Activity {
         }
 
         String selDriver = OgdDriverManager.getSelectedDriverId(this);
-        if (gpuInfo != null && !gpuInfo.isAdreno) {
-            driverMode = DRIVER_SYSTEM;
-            existingDriverId = "";
-        } else if (selDriver != null && !selDriver.isEmpty()) {
+        if (selDriver != null && !selDriver.isEmpty()) {
             driverMode = DRIVER_EXISTING;
             existingDriverId = selDriver;
         } else {
@@ -820,11 +817,16 @@ public final class OgdSetupActivity extends Activity {
 
     private void renderStepDriver() {
         String gpuSummary = gpuInfo != null ? gpuInfo.displaySummary() : "Unknown GPU";
+        List<OgdDriverManager.DriverInfo> installedDrivers = OgdDriverManager.listDrivers(this);
+        int gap = OgdDialogs.dp(this, 8);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = gap;
+
         if (gpuInfo != null && !gpuInfo.isAdreno) {
-            driverMode = DRIVER_SYSTEM;
             TextView intro = makeInfoCard(
                     "Detected GPU: " + gpuSummary + "\n"
-                            + "Custom Turnip/AdrenoTools drivers are Qualcomm Adreno-only and are disabled on Mali / non-Adreno GPUs. OpenGrimDawn will use your device's system Vulkan driver with automatic Mali tuning.");
+                            + "Qualcomm Turnip auto-download is Adreno-only. Use your device's system Vulkan driver, or import a local custom Vulkan driver (.zip) such as RADV Exynos below.");
             stepContainer.addView(intro);
 
             LinearLayout row = new LinearLayout(this);
@@ -835,7 +837,7 @@ public final class OgdSetupActivity extends Activity {
             stepContainer.addView(row, rlp);
 
             Button autoBtn = new Button(this);
-            autoBtn.setText("Mali Auto-Tuned (Recommended)");
+            autoBtn.setText("Auto-Tuned System Vulkan (Recommended)");
             OgdDialogs.styleChoiceButton(autoBtn, !safeVulkanMode);
             autoBtn.setOnClickListener(v -> {
                 safeVulkanMode = false;
@@ -845,30 +847,66 @@ public final class OgdSetupActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             Button safeBtn = new Button(this);
-            safeBtn.setText("Mali Safe Mode (Extra Compatibility)");
+            safeBtn.setText("Safe Mode (Extra Compatibility)");
             OgdDialogs.styleChoiceButton(safeBtn, safeVulkanMode);
             safeBtn.setOnClickListener(v -> {
                 safeVulkanMode = true;
                 renderUi();
             });
-            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            mlp.topMargin = OgdDialogs.dp(this, 8);
             row.addView(safeBtn, mlp);
 
             TextView modeNote = makeInfoCard(safeVulkanMode
-                    ? "Writes safe_vulkan = 1 to scaling.ini: enables strict compatibility fallbacks for older or stricter Mali drivers if you hit visual glitches or crashes."
-                    : "Writes safe_vulkan = 0 to scaling.ini: uses automatic Mali GPU detection, BC texture fallbacks, and conservative presets while keeping upfront shader compilation active.");
+                    ? "Writes safe_vulkan = 1 to scaling.ini: enables strict compatibility fallbacks for older or stricter non-Adreno drivers if you hit visual glitches or crashes."
+                    : "Writes safe_vulkan = 0 to scaling.ini: uses automatic GPU detection, BC texture fallbacks, and conservative presets while keeping upfront shader compilation active.");
             LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             nlp.topMargin = OgdDialogs.dp(this, 10);
             stepContainer.addView(modeNote, nlp);
 
+            stepContainer.addView(OgdDialogs.sectionLabel(this, "Custom Local Vulkan Driver (Optional)", 10));
+            LinearLayout drvRow = new LinearLayout(this);
+            drvRow.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams drlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            drlp.topMargin = OgdDialogs.dp(this, 6);
+            stepContainer.addView(drvRow, drlp);
+
+            Button sysBtn = new Button(this);
+            sysBtn.setText("System Default (Device Vulkan)");
+            OgdDialogs.styleChoiceButton(sysBtn, driverMode == DRIVER_SYSTEM || driverMode == DRIVER_DOWNLOAD_TURNIP);
+            sysBtn.setOnClickListener(v -> {
+                driverMode = DRIVER_SYSTEM;
+                renderUi();
+            });
+            drvRow.addView(sysBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            Button zipBtn = new Button(this);
+            String zipLabel = (driverMode == DRIVER_IMPORT_ZIP && !queuedDriverZipName.isEmpty())
+                    ? "Import Custom Driver (.zip): " + queuedDriverZipName
+                    : "Import Custom Driver (.zip)...";
+            zipBtn.setText(zipLabel);
+            OgdDialogs.styleChoiceButton(zipBtn, driverMode == DRIVER_IMPORT_ZIP);
+            zipBtn.setOnClickListener(v -> openDriverPicker(REQ_WIZARD_DRIVER_ZIP));
+            drvRow.addView(zipBtn, mlp);
+
+            if (!installedDrivers.isEmpty()) {
+                String currentLabel = OgdDriverManager.getSelectedDriverName(this);
+                for (OgdDriverManager.DriverInfo d : installedDrivers) {
+                    if (d.id.equals(existingDriverId)) {
+                        currentLabel = d.displayName();
+                        break;
+                    }
+                }
+                Button existingBtn = new Button(this);
+                existingBtn.setText("Use Already-Installed Driver: " + currentLabel);
+                OgdDialogs.styleChoiceButton(existingBtn, driverMode == DRIVER_EXISTING);
+                existingBtn.setOnClickListener(v -> showExistingDriverPicker(installedDrivers, true));
+                drvRow.addView(existingBtn, mlp);
+            }
+
             addWizardBackNextFooter(true);
             return;
         }
-
-        List<OgdDriverManager.DriverInfo> installedDrivers = OgdDriverManager.listDrivers(this);
 
         TextView intro = makeInfoCard(
                 "Detected GPU: " + gpuSummary + "\n"
@@ -882,7 +920,6 @@ public final class OgdSetupActivity extends Activity {
         rlp.topMargin = OgdDialogs.dp(this, 10);
         stepContainer.addView(row, rlp);
 
-        int gap = OgdDialogs.dp(this, 8);
         Button sysBtn = new Button(this);
         sysBtn.setText("System Default (Qualcomm / Device Vulkan)");
         OgdDialogs.styleChoiceButton(sysBtn, driverMode == DRIVER_SYSTEM);
@@ -899,9 +936,6 @@ public final class OgdSetupActivity extends Activity {
             driverMode = DRIVER_DOWNLOAD_TURNIP;
             renderUi();
         });
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        mlp.topMargin = gap;
         row.addView(dlBtn, mlp);
 
         Button zipBtn = new Button(this);
@@ -995,11 +1029,10 @@ public final class OgdSetupActivity extends Activity {
         sum.append('\n');
         if (gpuInfo != null && !gpuInfo.isAdreno) {
             sum.append("GPU Compatibility: ")
-                    .append(safeVulkanMode ? "Mali Safe Mode (safe_vulkan = 1)" : "Mali Auto-Tuned (System Vulkan)")
+                    .append(safeVulkanMode ? "Safe Mode (safe_vulkan = 1)" : "Auto-Tuned System Vulkan")
                     .append('\n');
-        } else {
-            sum.append("Vulkan Driver: ").append(describeQueuedDriver()).append('\n');
         }
+        sum.append("Vulkan Driver: ").append(describeQueuedDriver()).append('\n');
         sum.append("In-Game UI Scale: ").append(describeUiScale(uiScaleChoice)).append('\n');
         sum.append("Shader Precompilation: ").append(precompileShaders ? "On (first launch)" : "Off (manual in-game)");
         if (queuedSaveTreeUri != null) {
@@ -1285,6 +1318,41 @@ public final class OgdSetupActivity extends Activity {
             LinearLayout.LayoutParams sbl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
             sbl.leftMargin = gap;
             maliRow.addView(safeBtn, sbl);
+
+            stepContainer.addView(OgdDialogs.sectionLabel(this, "Custom Local Vulkan Driver (e.g. RADV Exynos)", 10));
+            LinearLayout drvRow = new LinearLayout(this);
+            drvRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams cdlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cdlp.topMargin = OgdDialogs.dp(this, 6);
+            stepContainer.addView(drvRow, cdlp);
+
+            TextView drvNameView = new TextView(this);
+            drvNameView.setTextSize(12.5f);
+            drvNameView.setTextColor(0xffece5d3);
+            drvNameView.setBackgroundColor(0xff161e20);
+            drvNameView.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6),
+                    OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
+            drvNameView.setText("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
+            drvRow.addView(drvNameView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+
+            Button selDrvBtn = new Button(this);
+            selDrvBtn.setText("Select Driver");
+            OgdDialogs.styleChoiceButton(selDrvBtn, false);
+            selDrvBtn.setEnabled(!busy);
+            selDrvBtn.setOnClickListener(v -> showExistingDriverPicker(OgdDriverManager.listDrivers(this), false));
+            LinearLayout.LayoutParams sdl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f);
+            sdl.leftMargin = gap;
+            drvRow.addView(selDrvBtn, sdl);
+
+            Button impDrvBtn = new Button(this);
+            impDrvBtn.setText("Import .zip");
+            OgdDialogs.styleChoiceButton(impDrvBtn, false);
+            impDrvBtn.setEnabled(!busy);
+            impDrvBtn.setOnClickListener(v -> openDriverPicker(REQ_IMPORT_DRIVER_NOW));
+            LinearLayout.LayoutParams idl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f);
+            idl.leftMargin = gap;
+            drvRow.addView(impDrvBtn, idl);
         } else {
             stepContainer.addView(OgdDialogs.sectionLabel(this, "GPU Driver (Adreno / Turnip)", 10));
             LinearLayout drvRow = new LinearLayout(this);
@@ -1650,11 +1718,7 @@ public final class OgdSetupActivity extends Activity {
             try {
                 /* Phase 1: Vulkan driver */
                 updateInstallProgress(20, "Configuring Vulkan GPU driver...");
-                if (gpuInfo != null && !gpuInfo.isAdreno) {
-                    if (!gpuInfo.simulated) {
-                        OgdDriverManager.setSelectedDriverId(this, "");
-                    }
-                } else if (driverMode == DRIVER_SYSTEM) {
+                if (driverMode == DRIVER_SYSTEM) {
                     OgdDriverManager.setSelectedDriverId(this, "");
                 } else if (driverMode == DRIVER_DOWNLOAD_TURNIP) {
                     OgdDriverManager.downloadLatestTurnip(this, status ->
