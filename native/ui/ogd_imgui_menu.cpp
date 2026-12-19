@@ -1149,6 +1149,14 @@ void draw_driver_tab() {
     }
 
     ImGui::Separator();
+    bool safe_vk = (g_cfg.safe_vulkan != 0);
+    if (ImGui::Checkbox("Safe Vulkan Mode (Conservative Fallbacks / No Pipeline Cache — Restart Required)", &safe_vk)) {
+        g_cfg.safe_vulkan = safe_vk ? 1 : 0;
+        save_settings_to_ini();
+    }
+    ImGui::TextDisabled("Uncheck for better Mali/stock-driver FPS if stable, then tap Apply & Restart Game.");
+
+    ImGui::Separator();
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Shader Cache & Precompilation");
     {
         unsigned active_pipes = 0, recipes = 0, shaders = 0;
