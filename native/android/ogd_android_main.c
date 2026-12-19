@@ -1274,43 +1274,101 @@ static void ogd_ensure_android_options(const char *root)
     buf[n] = '\0';
     fclose(fp);
 
-    static const char *const pairs[][2] = {
-        { "cloudSaving = true", "cloudSaving = false" },
-        { "gamepadSupport = false", "gamepadSupport = true" },
-        { "maxResourceThreads = 1", "maxResourceThreads = 4" },
+    static const char *const kForceKeys[][2] = {
+        { "cloudSaving",        "false" },
+        { "gamepadSupport",     "true"  },
+        { "maxResourceThreads", "4"     },
     };
+    static const char *const kDefaultKeys[][2] = {
+        { "cloudSaving",        "false" },
+        { "gamepadSupport",     "true"  },
+        { "maxResourceThreads", "4"     },
+        { "setupComplete",      "true"  },
+        { "v1200FirstRun",      "false" },
+        { "v1300FirstRun",      "false" },
+        { "gdx3FirstRun",       "false" },
+    };
+    int seen_default[sizeof(kDefaultKeys) / sizeof(kDefaultKeys[0])] = {0};
     int changed = 0;
-    for (size_t p = 0; p < sizeof(pairs) / sizeof(pairs[0]); ++p) {
-        if (strstr(buf, pairs[p][0])) {
+
+    char *out_buf = (char *)malloc((size_t)n + 512u);
+    if (!out_buf) {
+        free(buf);
+        return;
+    }
+    size_t out_len = 0;
+    size_t out_cap = (size_t)n + 512u;
+
+    char *cur = buf;
+    while (*cur) {
+        char *eol = strchr(cur, '\n');
+        size_t line_len = eol ? (size_t)(eol - cur) : strlen(cur);
+        int had_cr = (line_len > 0 && cur[line_len - 1] == '\r');
+        size_t text_len = had_cr ? (line_len - 1) : line_len;
+
+        char *eq = (char *)memchr(cur, '=', text_len);
+        int replaced = 0;
+        if (eq) {
+            const char *ks = cur;
+            while (ks < eq && isspace((unsigned char)*ks)) ++ks;
+            const char *ke = eq;
+            while (ke > ks && isspace((unsigned char)ke[-1])) --ke;
+            size_t klen = (size_t)(ke - ks);
+
+            for (size_t d = 0; d < sizeof(kDefaultKeys) / sizeof(kDefaultKeys[0]); ++d) {
+                if (strlen(kDefaultKeys[d][0]) == klen &&
+                    strncasecmp(ks, kDefaultKeys[d][0], klen) == 0) {
+                    seen_default[d] = 1;
+                    break;
+                }
+            }
+            for (size_t f = 0; f < sizeof(kForceKeys) / sizeof(kForceKeys[0]); ++f) {
+                if (strlen(kForceKeys[f][0]) == klen &&
+                    strncasecmp(ks, kForceKeys[f][0], klen) == 0) {
+                    const char *vs = eq + 1;
+                    const char *ve = cur + text_len;
+                    while (vs < ve && isspace((unsigned char)*vs)) ++vs;
+                    while (ve > vs && isspace((unsigned char)ve[-1])) --ve;
+                    size_t vlen = (size_t)(ve - vs);
+                    if (strlen(kForceKeys[f][1]) != vlen ||
+                        strncasecmp(vs, kForceKeys[f][1], vlen) != 0) {
+                        int w = snprintf(out_buf + out_len, out_cap - out_len, "%s = %s\n",
+                                         kForceKeys[f][0], kForceKeys[f][1]);
+                        if (w > 0 && out_len + (size_t)w < out_cap) out_len += (size_t)w;
+                        changed = 1;
+                        replaced = 1;
+                    }
+                    break;
+                }
+            }
+        }
+        if (!replaced) {
+            if (out_len + text_len + 2u < out_cap) {
+                memcpy(out_buf + out_len, cur, text_len);
+                out_len += text_len;
+                out_buf[out_len++] = '\n';
+            }
+        }
+        cur = eol ? (eol + 1) : (cur + line_len);
+    }
+
+    for (size_t d = 0; d < sizeof(kDefaultKeys) / sizeof(kDefaultKeys[0]); ++d) {
+        if (!seen_default[d]) {
+            int w = snprintf(out_buf + out_len, out_cap - out_len, "%s = %s\n",
+                             kDefaultKeys[d][0], kDefaultKeys[d][1]);
+            if (w > 0 && out_len + (size_t)w < out_cap) out_len += (size_t)w;
             changed = 1;
-            break;
         }
     }
+
     if (changed) {
         FILE *out = fopen(path, "wb");
         if (out) {
-            const char *cur = buf;
-            while (*cur) {
-                const char *best_hit = NULL;
-                size_t best_idx = 0;
-                for (size_t p = 0; p < sizeof(pairs) / sizeof(pairs[0]); ++p) {
-                    const char *h = strstr(cur, pairs[p][0]);
-                    if (h && (!best_hit || h < best_hit)) {
-                        best_hit = h;
-                        best_idx = p;
-                    }
-                }
-                if (!best_hit) {
-                    fputs(cur, out);
-                    break;
-                }
-                fwrite(cur, 1, (size_t)(best_hit - cur), out);
-                fputs(pairs[best_idx][1], out);
-                cur = best_hit + strlen(pairs[best_idx][0]);
-            }
+            fwrite(out_buf, 1, out_len, out);
             fclose(out);
         }
     }
+    free(out_buf);
     free(buf);
 }
 

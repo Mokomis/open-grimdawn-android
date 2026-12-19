@@ -534,7 +534,61 @@ static void k_GetFileType(X86Ctx *ctx)
 
 static void k_SetHandleCount(X86Ctx *ctx) { RET(ARG(0)); }
 
-/* ---- code pages and strings (Windows-1252 treated as Latin-1) ---- */
+/* ---- code pages and strings (UTF-8, Windows-1250 Central European, Windows-1252) ---- */
+static const uint16_t k_cp1250_hi[128] = {
+    0x20AC,0x0081,0x201A,0x0083,0x201E,0x2026,0x2020,0x2021,0x0088,0x2030,0x0160,0x2039,0x015A,0x0164,0x017D,0x0179,
+    0x0090,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0x0098,0x2122,0x0161,0x203A,0x015B,0x0165,0x017E,0x017A,
+    0x00A0,0x02C7,0x02D8,0x0141,0x00A4,0x0104,0x00A6,0x00A7,0x00A8,0x00A9,0x015E,0x00AB,0x00AC,0x00AD,0x00AE,0x017B,
+    0x00B0,0x00B1,0x02DB,0x0142,0x00B4,0x00B5,0x00B6,0x00B7,0x00B8,0x0105,0x015F,0x00BB,0x013D,0x02DD,0x013E,0x017C,
+    0x0154,0x00C1,0x00C2,0x0102,0x00C4,0x0139,0x0106,0x00C7,0x010C,0x00C9,0x0118,0x00CB,0x011A,0x00CD,0x00CE,0x010E,
+    0x0110,0x0143,0x0147,0x00D3,0x00D4,0x0150,0x00D6,0x00D7,0x0158,0x016E,0x00DA,0x0170,0x00DC,0x00DD,0x0162,0x00DF,
+    0x0155,0x00E1,0x00E2,0x0103,0x00E4,0x013A,0x0107,0x00E7,0x010D,0x00E9,0x0119,0x00EB,0x011B,0x00ED,0x00EE,0x010F,
+    0x0111,0x0144,0x0148,0x00F3,0x00F4,0x0151,0x00F6,0x00F7,0x0159,0x016F,0x00FA,0x0171,0x00FC,0x00FD,0x0163,0x02D9,
+};
+static const uint16_t k_cp1252_80_9f[32] = {
+    0x20AC,0x0081,0x201A,0x0192,0x201E,0x2026,0x2020,0x2021,0x02C6,0x2030,0x0160,0x2039,0x0152,0x008D,0x017D,0x008F,
+    0x0090,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0x02DC,0x2122,0x0161,0x203A,0x0153,0x009D,0x017E,0x0178,
+};
+
+static uint16_t decode_sbcs(uint32_t cp, uint8_t b)
+{
+    if (b < 0x80u) return b;
+    if (cp == 1250u) return k_cp1250_hi[b - 0x80u];
+    if (b < 0xA0u) return k_cp1252_80_9f[b - 0x80u];
+    return b;
+}
+
+static uint32_t decode_utf8_one(uint32_t src, int32_t i, int32_t len, int32_t *out_adv)
+{
+    uint8_t b0 = ld8(src + (uint32_t)i);
+    if (b0 < 0x80u) { *out_adv = 1; return b0; }
+    if ((b0 & 0xE0u) == 0xC0u && i + 1 < len) {
+        uint8_t b1 = ld8(src + (uint32_t)(i + 1));
+        if ((b1 & 0xC0u) == 0x80u) {
+            uint32_t u = ((uint32_t)(b0 & 0x1Fu) << 6) | (uint32_t)(b1 & 0x3Fu);
+            if (u >= 0x80u) { *out_adv = 2; return u; }
+        }
+    } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < len) {
+        uint8_t b1 = ld8(src + (uint32_t)(i + 1));
+        uint8_t b2 = ld8(src + (uint32_t)(i + 2));
+        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+            uint32_t u = ((uint32_t)(b0 & 0x0Fu) << 12) | ((uint32_t)(b1 & 0x3Fu) << 6) | (uint32_t)(b2 & 0x3Fu);
+            if (u >= 0x800u && !(u >= 0xD800u && u <= 0xDFFFu)) { *out_adv = 3; return u; }
+        }
+    } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < len) {
+        uint8_t b1 = ld8(src + (uint32_t)(i + 1));
+        uint8_t b2 = ld8(src + (uint32_t)(i + 2));
+        uint8_t b3 = ld8(src + (uint32_t)(i + 3));
+        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
+            uint32_t u = ((uint32_t)(b0 & 0x07u) << 18) | ((uint32_t)(b1 & 0x3Fu) << 12) |
+                         ((uint32_t)(b2 & 0x3Fu) << 6) | (uint32_t)(b3 & 0x3Fu);
+            if (u >= 0x10000u && u <= 0x10FFFFu) { *out_adv = 4; return u; }
+        }
+    }
+    *out_adv = 1;
+    return 0xFFFDu;
+}
+
 static void k_GetACP(X86Ctx *ctx) { RET(1252); }
 static void k_GetOEMCP(X86Ctx *ctx) { RET(437); }
 static void k_IsValidCodePage(X86Ctx *ctx) { RET(1); }
@@ -550,29 +604,121 @@ static void k_GetCPInfo(X86Ctx *ctx)
 
 static void k_MultiByteToWideChar(X86Ctx *ctx)
 {
-    uint32_t src = ARG(2), dst = ARG(4);
+    uint32_t cp = ARG(0), src = ARG(2), dst = ARG(4);
     int32_t len = (int32_t)ARG(3), cap = (int32_t)ARG(5);
+    if (!src || len == 0) { RET(0); return; }
     if (len < 0) len = (int32_t)strlen(rt_str(src)) + 1;
-    if (!cap) { RET(len); return; }
+
+    if (cp == 65001u /* CP_UTF8 */) {
+        int32_t need = 0;
+        for (int32_t i = 0; i < len; ) {
+            int32_t adv = 1;
+            uint32_t u = decode_utf8_one(src, i, len, &adv);
+            need += (u > 0xFFFFu) ? 2 : 1;
+            i += adv;
+        }
+        if (!cap) { RET((uint32_t)need); return; }
+        if (cap < need) { set_last_error(122); RET(0); return; }
+        int32_t out = 0;
+        for (int32_t i = 0; i < len; ) {
+            int32_t adv = 1;
+            uint32_t u = decode_utf8_one(src, i, len, &adv);
+            if (u > 0xFFFFu) {
+                u -= 0x10000u;
+                st16(dst + 2u * (uint32_t)out++, (uint16_t)(0xD800u | (u >> 10)));
+                st16(dst + 2u * (uint32_t)out++, (uint16_t)(0xDC00u | (u & 0x3FFu)));
+            } else {
+                st16(dst + 2u * (uint32_t)out++, (uint16_t)u);
+            }
+            i += adv;
+        }
+        RET((uint32_t)out);
+        return;
+    }
+
+    if (!cap) { RET((uint32_t)len); return; }
     if (cap < len) { set_last_error(122); RET(0); return; }
-    for (int32_t i = 0; i < len; i++) st16(dst + 2u * (uint32_t)i, ld8(src + (uint32_t)i));
-    RET(len);
+    for (int32_t i = 0; i < len; i++) {
+        st16(dst + 2u * (uint32_t)i, decode_sbcs(cp, ld8(src + (uint32_t)i)));
+    }
+    RET((uint32_t)len);
 }
 
 static void k_WideCharToMultiByte(X86Ctx *ctx)
 {
-    uint32_t src = ARG(2), dst = ARG(4), used = ARG(7);
+    uint32_t cp = ARG(0), src = ARG(2), dst = ARG(4), used = ARG(7);
     int32_t len = (int32_t)ARG(3), cap = (int32_t)ARG(5);
+    if (!src || len == 0) { RET(0); return; }
     if (len < 0) { len = 0; while (ld16(src + 2u * (uint32_t)len)) len++; len++; }
     if (used) st32(used, 0);
-    if (!cap) { RET(len); return; }
+
+    if (cp == 65001u /* CP_UTF8 */) {
+        int32_t need = 0;
+        for (int32_t i = 0; i < len; i++) {
+            uint32_t u = ld16(src + 2u * (uint32_t)i);
+            if (u >= 0xD800u && u <= 0xDBFFu && i + 1 < len) {
+                uint32_t lo = ld16(src + 2u * (uint32_t)(i + 1));
+                if (lo >= 0xDC00u && lo <= 0xDFFFu) { need += 4; i++; continue; }
+            }
+            need += (u < 0x80u) ? 1 : ((u < 0x800u) ? 2 : 3);
+        }
+        if (!cap) { RET((uint32_t)need); return; }
+        if (cap < need) { set_last_error(122); RET(0); return; }
+        int32_t out = 0;
+        for (int32_t i = 0; i < len; i++) {
+            uint32_t u = ld16(src + 2u * (uint32_t)i);
+            if (u >= 0xD800u && u <= 0xDBFFu && i + 1 < len) {
+                uint32_t lo = ld16(src + 2u * (uint32_t)(i + 1));
+                if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                    u = 0x10000u + (((u - 0xD800u) << 10) | (lo - 0xDC00u));
+                    i++;
+                }
+            }
+            if (u < 0x80u) {
+                st8(dst + (uint32_t)out++, (uint8_t)u);
+            } else if (u < 0x800u) {
+                st8(dst + (uint32_t)out++, (uint8_t)(0xC0u | (u >> 6)));
+                st8(dst + (uint32_t)out++, (uint8_t)(0x80u | (u & 0x3Fu)));
+            } else if (u < 0x10000u) {
+                st8(dst + (uint32_t)out++, (uint8_t)(0xE0u | (u >> 12)));
+                st8(dst + (uint32_t)out++, (uint8_t)(0x80u | ((u >> 6) & 0x3Fu)));
+                st8(dst + (uint32_t)out++, (uint8_t)(0x80u | (u & 0x3Fu)));
+            } else {
+                st8(dst + (uint32_t)out++, (uint8_t)(0xF0u | (u >> 18)));
+                st8(dst + (uint32_t)out++, (uint8_t)(0x80u | ((u >> 12) & 0x3Fu)));
+                st8(dst + (uint32_t)out++, (uint8_t)(0x80u | ((u >> 6) & 0x3Fu)));
+                st8(dst + (uint32_t)out++, (uint8_t)(0x80u | (u & 0x3Fu)));
+            }
+        }
+        RET((uint32_t)out);
+        return;
+    }
+
+    if (!cap) { RET((uint32_t)len); return; }
     if (cap < len) { set_last_error(122); RET(0); return; }
     for (int32_t i = 0; i < len; i++) {
         uint16_t c = ld16(src + 2u * (uint32_t)i);
-        if (c > 0xFF) { c = '?'; if (used) st32(used, 1); }
-        st8(dst + (uint32_t)i, (uint8_t)c);
+        uint8_t out_b = '?';
+        if (c < 0x80u) {
+            out_b = (uint8_t)c;
+        } else if (cp == 1250u) {
+            int found = 0;
+            for (uint32_t j = 0; j < 128u; j++) {
+                if (k_cp1250_hi[j] == c) { out_b = (uint8_t)(0x80u + j); found = 1; break; }
+            }
+            if (!found && used) st32(used, 1);
+        } else if (c >= 0xA0u && c <= 0xFFu) {
+            out_b = (uint8_t)c;
+        } else {
+            int found = 0;
+            for (uint32_t j = 0; j < 32u; j++) {
+                if (k_cp1252_80_9f[j] == c) { out_b = (uint8_t)(0x80u + j); found = 1; break; }
+            }
+            if (!found && used) st32(used, 1);
+        }
+        st8(dst + (uint32_t)i, out_b);
     }
-    RET(len);
+    RET((uint32_t)len);
 }
 
 static uint16_t ctype1(unsigned c)
