@@ -1442,6 +1442,11 @@ static void ds_cap_enum_a(X86Ctx *ctx)
 
 static void ds_create8(X86Ctx *ctx)
 {
+    static int logged = 0;
+    if (!logged) {
+        rt_log("MILESTONE DirectSoundCreate8 enter");
+        logged = 1;
+    }
     uint32_t ppDS = A(1);
     if (!ppDS) { RET(DSERR_INVALIDPARAM); return; }
     init_ds_vtables();

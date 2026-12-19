@@ -1471,6 +1471,7 @@ static void ogd_on_app_cmd(struct android_app *app, int32_t cmd)
             if (!g_guest_started) {
                 g_guest_started = 1;
                 g_guest_start_ms = ogd_now_ms();
+                rt_log("OGD_WATCHDOG_ARMED start_ms=%llu", (unsigned long long)g_guest_start_ms);
                 pthread_attr_t attr;
                 pthread_attr_init(&attr);
                 pthread_attr_setstacksize(&attr, 8u << 20);
@@ -2460,7 +2461,7 @@ void android_main(struct android_app *app)
         {
             static int hang_dumps = 0;
             if (g_guest_started && g_guest_start_ms && !g_ogd_first_present_seen && hang_dumps < 2) {
-                uint64_t wait_ms = (hang_dumps == 0) ? 12000ull : 25000ull;
+                uint64_t wait_ms = (hang_dumps == 0) ? 5000ull : 15000ull;
                 if (loop_now_ms >= g_guest_start_ms && (loop_now_ms - g_guest_start_ms) >= wait_ms) {
                     ++hang_dumps;
                     rt_log("HANG_WATCHDOG: no Present after %llums, sampling guest thread",

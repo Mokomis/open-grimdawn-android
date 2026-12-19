@@ -301,8 +301,14 @@ static void create_device(X86Ctx *ctx){
     rt_log("MILESTONE real D3D11CreateDevice HRESULT=%#lx feature=%#x",(unsigned long)hr,feature);RET(hr);
 }
 static void create_dxgi_factory1(X86Ctx *ctx){
+    static int logged = 0;
     void *factory = NULL;
+    if (!logged) rt_log("MILESTONE CreateDXGIFactory1 enter");
     HRESULT hr = CreateDXGIFactory1((REFIID)rt_ptr(rt_arg(ctx, 0)), &factory);
+    if (!logged) {
+        rt_log("MILESTONE CreateDXGIFactory1 HRESULT=%#lx", (unsigned long)hr);
+        logged = 1;
+    }
     if (rt_arg(ctx, 1)) st32(rt_arg(ctx, 1), SUCCEEDED(hr) ? wrap(factory, FACTORY1) : 0);
     RET(hr);
 }
