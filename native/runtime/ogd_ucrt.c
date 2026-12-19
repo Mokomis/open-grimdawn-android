@@ -1729,6 +1729,31 @@ static void p_basic_ios_ctor(X86Ctx *ctx)
     p_basic_ios_init_mem(ctx->ecx, 0);
     RET(ctx->ecx);
 }
+static void p_basic_ios_setstate(X86Ctx *ctx)
+{
+    uint32_t ios = ctx->ecx;
+    uint32_t state = A(0);
+    if (ios && rt_vm_is_committed(ios + 0x0Cu)) {
+        uint32_t cur = ld32(ios + 0x0Cu);
+        st32(ios + 0x0Cu, cur | state);
+    }
+    RET(0);
+}
+static void p_istream_extract_fail(X86Ctx *ctx)
+{
+    uint32_t self = ctx->ecx;
+    if (self && rt_vm_is_committed(self)) {
+        uint32_t vbptr = ld32(self);
+        if (vbptr && rt_vm_is_committed(vbptr + 4u)) {
+            uint32_t ios_off = ld32(vbptr + 4u);
+            if (ios_off < 0x400u && rt_vm_is_committed(self + ios_off + 0x0Cu)) {
+                uint32_t ios = self + ios_off;
+                st32(ios + 0x0Cu, ld32(ios + 0x0Cu) | 0x2u); /* failbit */
+            }
+        }
+    }
+    RET(self);
+}
 static void p_basic_stream_ctor(X86Ctx *ctx)
 {
     uint32_t self = ctx->ecx;
@@ -2149,7 +2174,7 @@ static const HleDef ogd_ucrt_defs[] = {
     {"msvcp140.dll", "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@P6AAAV01@AAV01@@Z@Z", p_this_ret_this, 1},
     {"msvcp140.dll", "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@P6AAAVios_base@1@AAV21@@Z@Z", p_this_ret_this, 1},
     {"msvcp140.dll", "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@_K@Z", p_this_ret_this, 2},
-    {"msvcp140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAI@Z", p_this_ret_this, 1},
+    {"msvcp140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QAEAAV01@AAI@Z", p_istream_extract_fail, 1},
     {"msvcp140.dll", "?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QAE_N_N@Z", p_this_ret0, 1},
     {"msvcp140.dll", "??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@PAV?$basic_streambuf@DU?$char_traits@D@std@@@1@@Z", p_ostream_insert_streambuf, 1},
     {"msvcp140.dll", "??Bid@locale@std@@QAEIXZ", p_this_ret0, 0},
@@ -2171,7 +2196,7 @@ static const HleDef ogd_ucrt_defs[] = {
     {"msvcp140.dll", "?out@?$codecvt@DDU_Mbstatet@@@std@@QBEHAAU_Mbstatet@@PBD1AAPBDPAD3AAPAD@Z", p_codecvt_ok, 7},
     {"msvcp140.dll", "?put@?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV12@D@Z", p_this_ret_this, 1},
     {"msvcp140.dll", "?setbuf@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MAEPAV12@PAD_J@Z", p_this_ret_this, 3},
-    {"msvcp140.dll", "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z", p_this_noop, 2},
+    {"msvcp140.dll", "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QAEXH_N@Z", p_basic_ios_setstate, 2},
     {"msvcp140.dll", "?showmanyc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MAE_JXZ", p_this_ret64_zero, 0},
     {"msvcp140.dll", "?sputc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHD@Z", p_this_ret0, 1},
     {"msvcp140.dll", "?sgetc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QAEHXZ", p_this_ret_m1, 0},

@@ -1060,7 +1060,7 @@ void rt_dump_startup_hang(unsigned elapsed_s)
         RtThread *t = __atomic_load_n(&all_threads[i], __ATOMIC_ACQUIRE);
         if (!t) continue;
         uint32_t h = t->in_hle;
-        const char *hname = (th_tbl && h > 0 && h <= n_th && th_tbl[h - 1].name) ? th_tbl[h - 1].name : "none";
+        const char *hname = (th_tbl && h > 0 && h <= n_th && th_tbl[h - 1].name[0]) ? th_tbl[h - 1].name : "none";
         rt_log("HANG_WATCHDOG: t=%us thread=%#x (%s) last_dispatch=%#x ret=%#x in_hle=%s",
                elapsed_s, t->id, t->name[0] ? t->name : "?",
                t->last_target, t->last_ret, hname);
@@ -1074,8 +1074,8 @@ void rt_dump_startup_hang(unsigned elapsed_s)
                 uint32_t sl = k & 63u;
                 uint32_t th = t->hle_ring[sl].thunk;
                 if (th < n_th) {
-                    const char *dll = th_tbl[th].dll ? th_tbl[th].dll : "?";
-                    const char *nm = th_tbl[th].name ? th_tbl[th].name : "?";
+                    const char *dll = th_tbl[th].dll[0] ? th_tbl[th].dll : "?";
+                    const char *nm = th_tbl[th].name[0] ? th_tbl[th].name : "?";
                     rt_log("HANG_HLE: %s!%s ret=%#x -> %#x", dll, nm,
                            t->hle_ring[sl].ret, t->hle_ring[sl].eax_after);
                 }
