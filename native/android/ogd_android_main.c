@@ -1547,6 +1547,7 @@ static _Atomic float g_touch_stick_nx = 0.0f, g_touch_stick_ny = 0.0f;
 static int g_touch_stick_pid = -1;
 static int g_touch_btn_pid[OGD_TB_COUNT] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
 extern void ogd_touch_ctrl_cfg(int *out_mode, float *out_opacity, float *out_scale) __attribute__((weak));
+extern int  ogd_vmouse_trigger_mode(void) __attribute__((weak));
 static uint16_t g_lstick_held_dir;
 static uint64_t g_lstick_next_ms, g_lstick_pulse_end_ms;
 static uint64_t g_touch_park_ms;
@@ -2270,16 +2271,25 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
         {
             static int s_l3_held = 0;
             static int s_r3_held = 0;
+            static int s_select_held = 0;
             static int s_l3r3_latched = 0;
+            static int s_selr3_latched = 0;
             static int s_vmouse_before_r3 = 0;
+            int vmode = ogd_vmouse_trigger_mode ? ogd_vmouse_trigger_mode() : 0;
+
+            if (code == AKEYCODE_BUTTON_SELECT) {
+                s_select_held = down ? 1 : 0;
+            }
 
             if (code == AKEYCODE_BUTTON_THUMBL) {
                 s_l3_held = down ? 1 : 0;
                 if (down && s_r3_held && !s_l3r3_latched && AKeyEvent_getRepeatCount(event) == 0) {
                     s_l3r3_latched = 1;
-                    atomic_store_explicit(&g_vmouse_on, s_vmouse_before_r3, memory_order_release);
-                    g_vmouse_vx = 0.0f;
-                    g_vmouse_vy = 0.0f;
+                    if (vmode == 0) {
+                        atomic_store_explicit(&g_vmouse_on, s_vmouse_before_r3, memory_order_release);
+                        g_vmouse_vx = 0.0f;
+                        g_vmouse_vy = 0.0f;
+                    }
                     g_pad_buttons = 0u;
                     g_pad_lt = 0u;
                     g_pad_rt = 0u;
@@ -2297,18 +2307,43 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
 
             if (code == AKEYCODE_BUTTON_THUMBR) {
                 s_r3_held = down ? 1 : 0;
-                if (down && AKeyEvent_getRepeatCount(event) == 0) {
-                    if (s_l3_held) {
-                        s_l3r3_latched = 1;
-                        g_pad_buttons = 0u;
-                        g_pad_lt = 0u;
-                        g_pad_rt = 0u;
-                        ogd_push_pad();
-                        ogd_imgui_toggle();
-                        return 1;
+                if (down && AKeyEvent_getRepeatCount(event) == 0 && s_l3_held) {
+                    s_l3r3_latched = 1;
+                    g_pad_buttons = 0u;
+                    g_pad_lt = 0u;
+                    g_pad_rt = 0u;
+                    ogd_push_pad();
+                    ogd_imgui_toggle();
+                    return 1;
+                }
+                if (s_l3r3_latched) {
+                    if (!down && !s_l3_held) {
+                        s_l3r3_latched = 0;
                     }
-                    s_vmouse_before_r3 = atomic_load_explicit(&g_vmouse_on, memory_order_relaxed);
-                    int on = !s_vmouse_before_r3;
+                    return 1;
+                }
+                int should_toggle_vm = 0;
+                int consume_r3 = 0;
+                if (vmode == 0) {
+                    consume_r3 = 1;
+                    if (down && AKeyEvent_getRepeatCount(event) == 0) {
+                        s_vmouse_before_r3 = atomic_load_explicit(&g_vmouse_on, memory_order_relaxed);
+                        should_toggle_vm = 1;
+                    }
+                } else if (vmode == 1) {
+                    if (down && s_select_held && AKeyEvent_getRepeatCount(event) == 0) {
+                        s_selr3_latched = 1;
+                        g_pad_buttons &= (uint16_t)~0x0020u; /* clear Select */
+                        ogd_push_pad();
+                        should_toggle_vm = 1;
+                        consume_r3 = 1;
+                    } else if (!down && s_selr3_latched) {
+                        s_selr3_latched = 0;
+                        consume_r3 = 1;
+                    }
+                }
+                if (should_toggle_vm) {
+                    int on = !atomic_load_explicit(&g_vmouse_on, memory_order_relaxed);
                     atomic_store_explicit(&g_vmouse_on, on, memory_order_release);
                     g_vmouse_vx = 0.0f;
                     g_vmouse_vy = 0.0f;
@@ -2342,12 +2377,11 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
                             rt_android_mouse_button(1, 0, (int)g_vmouse_x, (int)g_vmouse_y);
                         }
                     }
-                    rt_log("OGD_VMOUSE: %s at (%d,%d)", on ? "ON" : "OFF", (int)g_vmouse_x, (int)g_vmouse_y);
+                    rt_log("OGD_VMOUSE: %s at (%d,%d) (mode=%d)", on ? "ON" : "OFF", (int)g_vmouse_x, (int)g_vmouse_y, vmode);
                 }
-                if (!down && !s_l3_held) {
-                    s_l3r3_latched = 0;
+                if (consume_r3) {
+                    return 1;
                 }
-                return 1;
             }
         }
 

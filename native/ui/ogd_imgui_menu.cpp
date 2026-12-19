@@ -107,6 +107,7 @@ struct MenuSettings {
     int touch_controls = 0;     /* 0=off, 1=auto, 2=always on */
     float touch_opacity = 0.55f;
     float touch_scale = 1.00f;
+    int vmouse_trigger = 0;     /* 0=R3 tap, 1=Select+R3, 2=Off (Menu Only) */
 };
 
 struct Telemetry {
@@ -284,6 +285,10 @@ void load_settings_from_ini() {
                 cfg.touch_scale = strtof(v, nullptr);
                 if (cfg.touch_scale < 0.75f) cfg.touch_scale = 0.75f;
                 if (cfg.touch_scale > 1.40f) cfg.touch_scale = 1.40f;
+            } else if (!strcasecmp(k, "vmouse_trigger")) {
+                cfg.vmouse_trigger = atoi(v);
+                if (cfg.vmouse_trigger < 0) cfg.vmouse_trigger = 0;
+                if (cfg.vmouse_trigger > 2) cfg.vmouse_trigger = 2;
             }
         }
         fclose(f);
@@ -338,6 +343,7 @@ void save_settings_to_ini() {
         fprintf(f, "touch_controls = %d\n", g_cfg.touch_controls);
         fprintf(f, "touch_opacity = %.2f\n", g_cfg.touch_opacity);
         fprintf(f, "touch_scale = %.2f\n", g_cfg.touch_scale);
+        fprintf(f, "vmouse_trigger = %d\n", g_cfg.vmouse_trigger);
         fclose(f);
         if (f) rename(tmp, path);
     }
@@ -885,8 +891,17 @@ void draw_camera_input_tab() {
 
     ImGui::Spacing();
     bool vm = ogd_vmouse_get ? (ogd_vmouse_get(nullptr, nullptr) != 0) : false;
-    if (ImGui::Checkbox("Virtual Mouse Mode (R3 Toggle)", &vm)) {
+    if (ImGui::Checkbox("Virtual Mouse Mode", &vm)) {
         if (ogd_vmouse_set) ogd_vmouse_set(vm ? 1 : 0);
+    }
+    static const char *const kVmouseTriggers[] = {
+        "R3 Tap (Default)",
+        "Select + R3 (Frees R3 for Skill Bar)",
+        "Off (Menu Only - Frees R3)"
+    };
+    ImGui::SetNextItemWidth(520.0f);
+    if (ImGui::Combo("Virtual Mouse Shortcut", &g_cfg.vmouse_trigger, kVmouseTriggers, 3)) {
+        save_settings_to_ini();
     }
     bool overlay_cursor = g_cfg.always_show_cursor != 0;
     if (ImGui::Checkbox("Overlay Cursor (Fixes Steam Disappearing Cursor)", &overlay_cursor)) {
@@ -940,7 +955,10 @@ void draw_camera_input_tab() {
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Controller Shortcuts");
     ImGui::BulletText("L3 + R3          : Toggle This Menu");
-    ImGui::BulletText("R3 (Right Stick) : Toggle Virtual Mouse Cursor");
+    const char *vm_hint = (g_cfg.vmouse_trigger == 1) ? "Select + R3"
+                        : (g_cfg.vmouse_trigger == 2) ? "Menu Only"
+                                                      : "R3 (Right Stick)";
+    ImGui::BulletText("%-16s : Toggle Virtual Mouse Cursor", vm_hint);
     ImGui::BulletText("Left Stick       : Move / Navigate Menus");
     ImGui::BulletText("D-Pad / Face     : Skills, Inventory & Dialogue");
 }
@@ -1781,6 +1799,11 @@ void ogd_touch_ctrl_cfg(int *out_mode, float *out_opacity, float *out_scale) {
     if (out_mode) *out_mode = g_cfg.touch_controls;
     if (out_opacity) *out_opacity = g_cfg.touch_opacity;
     if (out_scale) *out_scale = g_cfg.touch_scale;
+}
+
+int ogd_vmouse_trigger_mode(void) {
+    if (!g_cfg_loaded) load_settings_from_ini();
+    return g_cfg.vmouse_trigger;
 }
 
 }  // extern "C"
