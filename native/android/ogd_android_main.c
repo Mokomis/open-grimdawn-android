@@ -31,6 +31,7 @@
 
 #include "oa_android_window_lifecycle.h"
 #include "ogd_imgui_menu.h"
+#include "ogd_touch_layout.h"
 
 extern const X86FnEntry x86_fns_grimdawn[];
 extern const uint32_t x86_fns_grimdawn_count;
@@ -1454,6 +1455,15 @@ static void ogd_on_app_cmd(struct android_app *app, int32_t cmd)
 }
 
 static uint16_t g_pad_buttons, g_pad_hat, g_pad_stick_dpad;
+static uint16_t g_touch_buttons;
+static uint8_t  g_touch_lt, g_touch_rt;
+static int16_t  g_touch_lx, g_touch_ly;
+static _Atomic int g_phys_pad_active = 0;
+static _Atomic uint32_t g_touch_pressed_mask = 0;
+static _Atomic float g_touch_stick_nx = 0.0f, g_touch_stick_ny = 0.0f;
+static int g_touch_stick_pid = -1;
+static int g_touch_btn_pid[OGD_TB_COUNT] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
+extern void ogd_touch_ctrl_cfg(int *out_mode, float *out_opacity, float *out_scale) __attribute__((weak));
 static uint16_t g_lstick_held_dir;
 static uint64_t g_lstick_next_ms, g_lstick_pulse_end_ms;
 static uint64_t g_touch_park_ms;
@@ -1708,10 +1718,73 @@ static int ogd_skills_ui_visible(void)
     return vis;
 }
 
+static int ogd_touch_ctrl_is_active(float *out_opacity, float *out_scale)
+{
+    int mode = 0;
+    float opacity = 0.55f, scale = 1.0f;
+    if (ogd_touch_ctrl_cfg) ogd_touch_ctrl_cfg(&mode, &opacity, &scale);
+    if (out_opacity) *out_opacity = opacity;
+    if (out_scale) *out_scale = scale;
+    if (mode == 2) return 1;
+    if (mode == 1) return !atomic_load_explicit(&g_phys_pad_active, memory_order_relaxed);
+    return 0;
+}
+
+int ogd_touch_ctrl_render_state(OgdTouchRenderState *out)
+{
+    if (!out) return 0;
+    float opacity = 0.55f, scale = 1.0f;
+    int active = ogd_touch_ctrl_is_active(&opacity, &scale);
+    out->active = active;
+    out->opacity = opacity;
+    out->scale = scale;
+    out->stick_nx = atomic_load_explicit(&g_touch_stick_nx, memory_order_relaxed);
+    out->stick_ny = atomic_load_explicit(&g_touch_stick_ny, memory_order_relaxed);
+    out->pressed_mask = atomic_load_explicit(&g_touch_pressed_mask, memory_order_relaxed);
+    return active;
+}
+
+static void ogd_touch_update_btns(const OgdTouchLayout *lay)
+{
+    uint16_t btns = 0;
+    uint8_t lt = 0, rt = 0;
+    uint32_t mask = 0;
+    for (int i = 0; i < OGD_TB_COUNT; ++i) {
+        if (g_touch_btn_pid[i] >= 0) {
+            mask |= (1u << i);
+            btns |= lay->btns[i].xinput_bit;
+            if (lay->btns[i].is_lt) lt = 255;
+            if (lay->btns[i].is_rt) rt = 255;
+        }
+    }
+    g_touch_buttons = btns;
+    g_touch_lt = lt;
+    g_touch_rt = rt;
+    atomic_store_explicit(&g_touch_pressed_mask, mask, memory_order_relaxed);
+}
+
+static void ogd_touch_clear_all(void)
+{
+    g_touch_stick_pid = -1;
+    g_touch_lx = 0;
+    g_touch_ly = 0;
+    atomic_store_explicit(&g_touch_stick_nx, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&g_touch_stick_ny, 0.0f, memory_order_relaxed);
+    for (int i = 0; i < OGD_TB_COUNT; ++i) g_touch_btn_pid[i] = -1;
+    g_touch_buttons = 0;
+    g_touch_lt = 0;
+    g_touch_rt = 0;
+    atomic_store_explicit(&g_touch_pressed_mask, 0u, memory_order_relaxed);
+}
+
 static void ogd_push_pad(void)
 {
-    rt_android_pad(0, 1, (uint16_t)(g_pad_buttons | g_pad_hat | g_pad_stick_dpad),
-                   g_pad_lt, g_pad_rt, g_pad_lx, g_pad_ly, g_pad_rx, g_pad_ry);
+    uint16_t btns = (uint16_t)(g_pad_buttons | g_pad_hat | g_pad_stick_dpad | g_touch_buttons);
+    uint8_t lt = g_pad_lt > g_touch_lt ? g_pad_lt : g_touch_lt;
+    uint8_t rt = g_pad_rt > g_touch_rt ? g_pad_rt : g_touch_rt;
+    int16_t lx = (g_pad_lx != 0 || g_pad_ly != 0) ? g_pad_lx : g_touch_lx;
+    int16_t ly = (g_pad_lx != 0 || g_pad_ly != 0) ? g_pad_ly : g_touch_ly;
+    rt_android_pad(0, 1, btns, lt, rt, lx, ly, g_pad_rx, g_pad_ry);
 }
 
 static uint16_t android_btn_to_xinput(int32_t code)
@@ -1901,6 +1974,7 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
     if (type == AINPUT_EVENT_TYPE_MOTION) {
         if ((src & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK ||
             (src & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD) {
+            atomic_store_explicit(&g_phys_pad_active, 1, memory_order_relaxed);
             float lx = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_X, 0);
             float ly = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_Y, 0);
             float rx = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_Z, 0);
@@ -1986,6 +2060,110 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
                 else if (im_act == AMOTION_EVENT_ACTION_POINTER_UP) im_act = AMOTION_EVENT_ACTION_UP;
                 if (ogd_imgui_on_touch(im_act, x, y, vw > 0 ? vw : 1920, vh > 0 ? vh : 1080)) {
                     return 1;
+                }
+            }
+            if (is_touch && !ogd_imgui_is_open()) {
+                float opacity = 0.55f, scale = 1.0f;
+                if (ogd_touch_ctrl_is_active(&opacity, &scale)) {
+                    int vw = (g_app && g_app->window) ? ANativeWindow_getWidth(g_app->window) : 1920;
+                    int vh = (g_app && g_app->window) ? ANativeWindow_getHeight(g_app->window) : 1080;
+                    if (vw <= 0) vw = 1920;
+                    if (vh <= 0) vh = 1080;
+                    OgdTouchLayout lay;
+                    ogd_touch_compute_layout((float)vw, (float)vh, scale, &lay);
+                    int32_t raw_act = AMotionEvent_getAction(event);
+                    int32_t p_idx = (raw_act & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)
+                                    >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+                    size_t p_cnt = AMotionEvent_getPointerCount(event);
+                    int consumed = 0;
+
+                    if (action == AMOTION_EVENT_ACTION_CANCEL) {
+                        ogd_touch_clear_all();
+                        ogd_push_pad();
+                        return 1;
+                    }
+                    if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+                        int32_t pid = AMotionEvent_getPointerId(event, (size_t)p_idx);
+                        float px = AMotionEvent_getX(event, (size_t)p_idx);
+                        float py = AMotionEvent_getY(event, (size_t)p_idx);
+                        float sdx = px - lay.stick_x;
+                        float sdy = py - lay.stick_y;
+                        if (g_touch_stick_pid < 0 && (sdx * sdx + sdy * sdy) <= (1.35f * lay.stick_r) * (1.35f * lay.stick_r)) {
+                            g_touch_stick_pid = pid;
+                            float d = sqrtf(sdx * sdx + sdy * sdy);
+                            float max_d = lay.stick_r * 0.65f;
+                            float nx = max_d > 0.0f ? (sdx / max_d) : 0.0f;
+                            float ny = max_d > 0.0f ? (sdy / max_d) : 0.0f;
+                            if (d > max_d && d > 0.0f) { nx = sdx / d; ny = sdy / d; }
+                            atomic_store_explicit(&g_touch_stick_nx, nx, memory_order_relaxed);
+                            atomic_store_explicit(&g_touch_stick_ny, ny, memory_order_relaxed);
+                            g_touch_lx = (int16_t)(nx * 32767.0f);
+                            g_touch_ly = (int16_t)(-ny * 32767.0f);
+                            ogd_push_pad();
+                            return 1;
+                        }
+                        for (int bi = 0; bi < OGD_TB_COUNT; ++bi) {
+                            const OgdTouchBtnSpec *b = &lay.btns[bi];
+                            float bdx = px - b->x;
+                            float bdy = py - b->y;
+                            float hr = b->r * 1.25f;
+                            if (g_touch_btn_pid[bi] < 0 && (bdx * bdx + bdy * bdy) <= hr * hr) {
+                                g_touch_btn_pid[bi] = pid;
+                                ogd_touch_update_btns(&lay);
+                                ogd_push_pad();
+                                return 1;
+                            }
+                        }
+                    } else if (action == AMOTION_EVENT_ACTION_MOVE) {
+                        for (size_t i = 0; i < p_cnt; ++i) {
+                            int32_t pid = AMotionEvent_getPointerId(event, i);
+                            if (pid == g_touch_stick_pid) {
+                                float px = AMotionEvent_getX(event, i);
+                                float py = AMotionEvent_getY(event, i);
+                                float sdx = px - lay.stick_x;
+                                float sdy = py - lay.stick_y;
+                                float d = sqrtf(sdx * sdx + sdy * sdy);
+                                float max_d = lay.stick_r * 0.65f;
+                                float nx = max_d > 0.0f ? (sdx / max_d) : 0.0f;
+                                float ny = max_d > 0.0f ? (sdy / max_d) : 0.0f;
+                                if (d > max_d && d > 0.0f) { nx = sdx / d; ny = sdy / d; }
+                                atomic_store_explicit(&g_touch_stick_nx, nx, memory_order_relaxed);
+                                atomic_store_explicit(&g_touch_stick_ny, ny, memory_order_relaxed);
+                                g_touch_lx = (int16_t)(nx * 32767.0f);
+                                g_touch_ly = (int16_t)(-ny * 32767.0f);
+                                consumed = 1;
+                            } else {
+                                for (int bi = 0; bi < OGD_TB_COUNT; ++bi) {
+                                    if (g_touch_btn_pid[bi] == pid) consumed = 1;
+                                }
+                            }
+                        }
+                        if (consumed) {
+                            ogd_push_pad();
+                            return 1;
+                        }
+                    } else if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_POINTER_UP) {
+                        int32_t pid = AMotionEvent_getPointerId(event, (size_t)p_idx);
+                        if (pid == g_touch_stick_pid) {
+                            g_touch_stick_pid = -1;
+                            g_touch_lx = 0;
+                            g_touch_ly = 0;
+                            atomic_store_explicit(&g_touch_stick_nx, 0.0f, memory_order_relaxed);
+                            atomic_store_explicit(&g_touch_stick_ny, 0.0f, memory_order_relaxed);
+                            consumed = 1;
+                        }
+                        for (int bi = 0; bi < OGD_TB_COUNT; ++bi) {
+                            if (g_touch_btn_pid[bi] == pid) {
+                                g_touch_btn_pid[bi] = -1;
+                                consumed = 1;
+                            }
+                        }
+                        if (consumed) {
+                            ogd_touch_update_btns(&lay);
+                            ogd_push_pad();
+                            return 1;
+                        }
+                    }
                 }
             }
             rt_android_mouse_move(x, y);
@@ -2127,6 +2305,7 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
             }
         }
         if (pad_bit) {
+            atomic_store_explicit(&g_phys_pad_active, 1, memory_order_relaxed);
             if (down) g_pad_buttons |= pad_bit;
             else g_pad_buttons &= (uint16_t)~pad_bit;
             ogd_push_pad();

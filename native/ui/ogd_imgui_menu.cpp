@@ -1,4 +1,5 @@
 #include "ogd_imgui_menu.h"
+#include "ogd_touch_layout.h"
 
 #include "imgui.h"
 
@@ -26,6 +27,7 @@ void ogd_vmouse_set(int enabled) __attribute__((weak));
 void ogd_android_get_mouse(int *x, int *y, unsigned char buttons[3]) __attribute__((weak));
 int  ogd_get_buf_width(void) __attribute__((weak));
 int  ogd_get_buf_height(void) __attribute__((weak));
+int  ogd_touch_ctrl_render_state(OgdTouchRenderState *out) __attribute__((weak));
 const char *ogd_vk_driver_label(void) __attribute__((weak));
 const char *ogd_vk_driver_reported(void) __attribute__((weak));
 void ogd_android_get_driver_list(char *out, size_t cap) __attribute__((weak));
@@ -102,6 +104,9 @@ struct MenuSettings {
     int show_fps = 0;        /* 0/1 */
     int hide_corner_pills = 0; /* 0/1 */
     int always_show_cursor = 0; /* 0/1 */
+    int touch_controls = 0;     /* 0=off, 1=auto, 2=always on */
+    float touch_opacity = 0.55f;
+    float touch_scale = 1.00f;
 };
 
 struct Telemetry {
@@ -267,6 +272,18 @@ void load_settings_from_ini() {
                 cfg.hide_corner_pills = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
             } else if (!strcasecmp(k, "always_show_cursor")) {
                 cfg.always_show_cursor = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
+            } else if (!strcasecmp(k, "touch_controls")) {
+                cfg.touch_controls = atoi(v);
+                if (cfg.touch_controls < 0) cfg.touch_controls = 0;
+                if (cfg.touch_controls > 2) cfg.touch_controls = 2;
+            } else if (!strcasecmp(k, "touch_opacity")) {
+                cfg.touch_opacity = strtof(v, nullptr);
+                if (cfg.touch_opacity < 0.20f) cfg.touch_opacity = 0.20f;
+                if (cfg.touch_opacity > 0.95f) cfg.touch_opacity = 0.95f;
+            } else if (!strcasecmp(k, "touch_scale")) {
+                cfg.touch_scale = strtof(v, nullptr);
+                if (cfg.touch_scale < 0.75f) cfg.touch_scale = 0.75f;
+                if (cfg.touch_scale > 1.40f) cfg.touch_scale = 1.40f;
             }
         }
         fclose(f);
@@ -318,6 +335,9 @@ void save_settings_to_ini() {
         fprintf(f, "show_fps = %d\n", g_cfg.show_fps ? 1 : 0);
         fprintf(f, "hide_corner_pills = %d\n", g_cfg.hide_corner_pills ? 1 : 0);
         fprintf(f, "always_show_cursor = %d\n", g_cfg.always_show_cursor ? 1 : 0);
+        fprintf(f, "touch_controls = %d\n", g_cfg.touch_controls);
+        fprintf(f, "touch_opacity = %.2f\n", g_cfg.touch_opacity);
+        fprintf(f, "touch_scale = %.2f\n", g_cfg.touch_scale);
         fclose(f);
         if (f) rename(tmp, path);
     }
@@ -543,6 +563,58 @@ void draw_gold_cursor(float vx, float vy) {
     };
     fg->AddConvexPolyFilled(outline, 4, IM_COL32(16, 12, 8, 235));
     fg->AddConvexPolyFilled(fill, 4, IM_COL32(246, 212, 120, 255));
+}
+
+void draw_touch_controls() {
+    if (!ogd_touch_ctrl_render_state) return;
+    OgdTouchRenderState st {};
+    if (!ogd_touch_ctrl_render_state(&st) || !st.active) return;
+
+    float alpha = st.opacity;
+    if (alpha < 0.20f) alpha = 0.20f;
+    if (alpha > 0.95f) alpha = 0.95f;
+
+    OgdTouchLayout lay {};
+    ogd_touch_compute_layout((float)g_fb_w, (float)g_fb_h, st.scale, &lay);
+    ImDrawList *fg = ImGui::GetForegroundDrawList();
+
+    auto rgba = [](int r, int g, int b, float a) -> ImU32 {
+        int ia = (int)(a * 255.0f);
+        if (ia < 0) ia = 0;
+        if (ia > 255) ia = 255;
+        return IM_COL32(r, g, b, ia);
+    };
+
+    ImU32 fill_idle   = rgba(18, 15, 12, alpha * 0.58f);
+    ImU32 fill_active = rgba(196, 146, 56, alpha * 0.85f);
+    ImU32 ring_idle   = rgba(182, 146, 86, alpha * 0.82f);
+    ImU32 ring_active = rgba(246, 212, 120, alpha);
+    ImU32 text_idle   = rgba(236, 224, 198, alpha * 0.95f);
+    ImU32 text_active = rgba(24, 16, 8, alpha);
+
+    /* Left virtual stick */
+    bool stick_active = (fabsf(st.stick_nx) > 0.04f || fabsf(st.stick_ny) > 0.04f);
+    ImVec2 sc(lay.stick_x, lay.stick_y);
+    fg->AddCircleFilled(sc, lay.stick_r, fill_idle, 36);
+    fg->AddCircle(sc, lay.stick_r, stick_active ? ring_active : ring_idle, 36, 2.2f);
+    float max_off = lay.stick_r * 0.58f;
+    ImVec2 kc(lay.stick_x + st.stick_nx * max_off, lay.stick_y + st.stick_ny * max_off);
+    fg->AddCircleFilled(kc, lay.knob_r, stick_active ? fill_active : rgba(110, 92, 64, alpha * 0.72f), 28);
+    fg->AddCircle(kc, lay.knob_r, stick_active ? ring_active : ring_idle, 28, 2.0f);
+
+    /* Buttons */
+    for (int i = 0; i < OGD_TB_COUNT; ++i) {
+        const OgdTouchBtnSpec &b = lay.btns[i];
+        bool pressed = (st.pressed_mask & (1u << i)) != 0u;
+        ImVec2 bc(b.x, b.y);
+        fg->AddCircleFilled(bc, b.r, pressed ? fill_active : fill_idle, 28);
+        fg->AddCircle(bc, b.r, pressed ? ring_active : ring_idle, 28, 2.0f);
+        if (b.label && b.label[0]) {
+            ImVec2 ts = ImGui::CalcTextSize(b.label);
+            fg->AddText(ImVec2(b.x - ts.x * 0.5f, b.y - ts.y * 0.5f),
+                        pressed ? text_active : text_idle, b.label);
+        }
+    }
 }
 
 void draw_fps_pill() {
@@ -821,6 +893,24 @@ void draw_camera_input_tab() {
         g_cfg.always_show_cursor = overlay_cursor ? 1 : 0;
         save_settings_to_ini();
     }
+
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "On-Screen Touch Controls");
+    static const char *const kTouchModes[] = {
+        "Off",
+        "Auto (Hide When Gamepad Used)",
+        "Always On"
+    };
+    bool touch_changed = false;
+    ImGui::SetNextItemWidth(520.0f);
+    if (ImGui::Combo("Touch Controls Mode", &g_cfg.touch_controls, kTouchModes, 3)) touch_changed = true;
+    if (g_cfg.touch_controls != 0) {
+        ImGui::SetNextItemWidth(420.0f);
+        if (ImGui::SliderFloat("Touch Controls Opacity", &g_cfg.touch_opacity, 0.20f, 0.95f, "%.2f")) touch_changed = true;
+        ImGui::SetNextItemWidth(420.0f);
+        if (ImGui::SliderFloat("Touch Controls Size", &g_cfg.touch_scale, 0.75f, 1.40f, "%.2fx")) touch_changed = true;
+    }
+    if (touch_changed) save_settings_to_ini();
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Controller Rumble / Haptics");
@@ -1589,6 +1679,7 @@ int ogd_imgui_build_c_frame(OgdImFrame *out_frame) {
             float cy = (bh > 0) ? ((float)my * (float)g_fb_h / (float)bh) : (float)my;
             draw_gold_cursor(cx, cy);
         }
+        draw_touch_controls();
     }
     if (active_font) ImGui::PopFont();
     ImGui::Render();
@@ -1675,6 +1766,13 @@ float ogd_cas_sharpness(void) {
 int ogd_shadow_2x(void) {
     if (!g_cfg_loaded) load_settings_from_ini();
     return g_cfg.shadow_2x;
+}
+
+void ogd_touch_ctrl_cfg(int *out_mode, float *out_opacity, float *out_scale) {
+    if (!g_cfg_loaded) load_settings_from_ini();
+    if (out_mode) *out_mode = g_cfg.touch_controls;
+    if (out_opacity) *out_opacity = g_cfg.touch_opacity;
+    if (out_scale) *out_scale = g_cfg.touch_scale;
 }
 
 }  // extern "C"
