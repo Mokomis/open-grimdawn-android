@@ -80,6 +80,9 @@ static struct android_app *g_app;
 static ANativeActivity *g_ogd_activity;
 static pthread_t g_guest_thread;
 static int g_guest_started;
+extern volatile int g_ogd_first_present_seen;
+static uint64_t g_guest_start_ms = 0;
+static uint64_t ogd_now_ms(void);
 
 /* ---- Opt-in SIGPROF CPU hot-spot sampler (gated on <root>/profile.trigger) ---- */
 #define OGD_PROF_TARGET 3000u
@@ -1408,6 +1411,7 @@ static void ogd_on_app_cmd(struct android_app *app, int32_t cmd)
             rt_android_set_window(app->window);
             if (!g_guest_started) {
                 g_guest_started = 1;
+                g_guest_start_ms = ogd_now_ms();
                 pthread_attr_t attr;
                 pthread_attr_init(&attr);
                 pthread_attr_setstacksize(&attr, 8u << 20);
@@ -2215,6 +2219,19 @@ void android_main(struct android_app *app)
             source->process(app, source);
         }
         if (app->destroyRequested) return;
+
+        {
+            static int hang_dumps = 0;
+            if (g_guest_started && g_guest_start_ms && !g_ogd_first_present_seen && hang_dumps < 2) {
+                uint64_t wait_ms = (hang_dumps == 0) ? 12000ull : 25000ull;
+                if (loop_now_ms >= g_guest_start_ms && (loop_now_ms - g_guest_start_ms) >= wait_ms) {
+                    ++hang_dumps;
+                    rt_log("HANG_WATCHDOG: no Present after %llums, sampling guest thread",
+                           (unsigned long long)(loop_now_ms - g_guest_start_ms));
+                    pthread_kill(g_guest_thread, SIGUSR2);
+                }
+            }
+        }
 
         {
             static int prev_in_game = -1;

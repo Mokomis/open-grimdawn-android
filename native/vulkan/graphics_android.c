@@ -146,7 +146,9 @@ static void swap_resize(X86Ctx *ctx){oa_rt_flush();RET(IDXGISwapChain_ResizeBuff
 static void swap_fullscreen(X86Ctx*ctx){BOOL b=FALSE;IDXGIOutput*out=NULL;HRESULT hr=IDXGISwapChain_GetFullscreenState((IDXGISwapChain*)self(ctx)->host,A(0)?&b:NULL,A(1)?&out:NULL);if(SUCCEEDED(hr)){if(A(0))st32(A(0),b);if(A(1))st32(A(1),wrap(out,OUTPUT));}RET(hr);}
 static void swap_output(X86Ctx*ctx){IDXGIOutput*out=NULL;HRESULT hr=IDXGISwapChain_GetContainingOutput((IDXGISwapChain*)self(ctx)->host,&out);st32(A(0),SUCCEEDED(hr)?wrap(out,OUTPUT):0);RET(hr);}
 static void swap_set_fullscreen(X86Ctx*ctx){(void)A(0);RET(IDXGISwapChain_SetFullscreenState((IDXGISwapChain*)self(ctx)->host,FALSE,(IDXGIOutput*)host_object(A(1))));}
+volatile int g_ogd_first_present_seen = 0;
 static void swap_present(X86Ctx *ctx){
+    g_ogd_first_present_seen = 1;
     HRESULT hr=oa_rt_active()?oa_rt_present(self(ctx)->host,A(0),A(1)):IDXGISwapChain_Present((IDXGISwapChain*)self(ctx)->host,A(0),A(1));
     static unsigned n;if(++n<=4)rt_log("MILESTONE original renderer Present #%u HRESULT=%#lx",n,(unsigned long)hr);RET(hr);
 }

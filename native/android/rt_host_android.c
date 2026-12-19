@@ -204,6 +204,36 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
              (void *)pc, (unsigned long)(pc - image), rt_self_last_target(), rt_thunk_name(rt_self_last_target()), rt_self_last_ret());
 }
 
+static void on_hang_dump(int sig, siginfo_t *si, void *uc)
+{
+    (void)si;
+    uintptr_t pc = (uintptr_t)((ucontext_t *)uc)->uc_mcontext.pc;
+    Dl_info info = {0};
+    uintptr_t image = dladdr((void *)pc, &info) ? (uintptr_t)info.dli_fbase : 0;
+    extern const char *rt_thunk_name(uint32_t t);
+    uint32_t last_t = rt_self_last_target();
+    rt_log("HANG_WATCHDOG: sig=%d pc=%p (image +%#lx) last_dispatch=%#x %s (return %#x)",
+           sig, (void *)pc, (unsigned long)(pc - image), last_t, rt_thunk_name(last_t), rt_self_last_ret());
+    rt_log("HANG_BT #0 %s+%#lx (%s)", info.dli_fname ? info.dli_fname : "?",
+           (unsigned long)(pc - image), info.dli_sname ? info.dli_sname : "?");
+    uintptr_t lr = (uintptr_t)((ucontext_t *)uc)->uc_mcontext.regs[30];
+    Dl_info lri = {0};
+    if (lr && dladdr((void *)lr, &lri))
+        rt_log("HANG_BT #1 %s+%#lx (%s)", lri.dli_fname ? lri.dli_fname : "?",
+               (unsigned long)(lr - (uintptr_t)lri.dli_fbase), lri.dli_sname ? lri.dli_sname : "?");
+    uintptr_t fp = (uintptr_t)((ucontext_t *)uc)->uc_mcontext.regs[29];
+    for (int f = 0; f < 8 && fp > 0x10000 && (fp & 7u) == 0; f++) {
+        uintptr_t next_fp = ((const uintptr_t *)fp)[0];
+        uintptr_t ret_pc = ((const uintptr_t *)fp)[1];
+        Dl_info fi = {0};
+        if (ret_pc && dladdr((void *)ret_pc, &fi))
+            rt_log("HANG_BT #%d %s+%#lx (%s)", f + 2, fi.dli_fname ? fi.dli_fname : "?",
+                   (unsigned long)(ret_pc - (uintptr_t)fi.dli_fbase), fi.dli_sname ? fi.dli_sname : "?");
+        if (next_fp <= fp) break;
+        fp = next_fp;
+    }
+}
+
 void host_install_fault_handler(void)
 {
     /* the handler needs its own stack: a stack overflow is one of the faults */
@@ -218,6 +248,11 @@ void host_install_fault_handler(void)
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
     sigaction(SIGFPE, &sa, NULL);
+    struct sigaction sa_hang;
+    memset(&sa_hang, 0, sizeof sa_hang);
+    sa_hang.sa_sigaction = on_hang_dump;
+    sa_hang.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+    sigaction(SIGUSR2, &sa_hang, NULL);
 }
 
 /* ---- Direct3D 9: DXVK Native (with the project's Android WSI: the view is handed over with
