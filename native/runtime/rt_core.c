@@ -479,6 +479,8 @@ static X86Fn fn_find_cached(RtThread *t, uint32_t addr)
 /* HLE call counts are kept only for the stall watch (ME_PC_STALL_DUMP); the ring of recent HLE
    calls is per thread. Both used to be shared atomics written by every thread on every call. */
 static int count_hle_calls;
+static int startup_trace_active;
+static int env_trace_active;
 int x86_dispatch_slow_enabled = 0;
 static struct { uint32_t thunk, esp, ret, eax_after; } no_thread_ring[64];
 static uint32_t no_thread_pos;
@@ -505,9 +507,10 @@ void x86_dispatch_slow(X86Ctx *ctx, uint32_t target)
     if (__builtin_expect(!trace_checked, 0)) {
         trace_checked = 1;
         trace_active = (getenv("ME_PC_TRACE_DLL") != NULL || getenv("ME_PC_TRACE_MOD") != NULL);
+        env_trace_active = trace_active;
         if (trace_active) x86_dispatch_slow_enabled = 1;
     }
-    if (__builtin_expect(!watch_ncalls && !count_hle_calls && !trace_active, 1)) {
+    if (__builtin_expect(!watch_ncalls && !count_hle_calls && !trace_active && !startup_trace_active, 1)) {
         if (target >= RT_THUNK_BASE && target < RT_THUNK_BASE + 0x01000000u) {
             uint32_t i = (target - RT_THUNK_BASE) >> 2;
             if (__builtin_expect(i < nthunks, 1)) {
@@ -550,11 +553,15 @@ void x86_dispatch_slow(X86Ctx *ctx, uint32_t target)
         }
         uint8_t probe_nargs = t->nargs;
         uint32_t ret = lds32(ctx->esp);
-        __typeof__(no_thread_ring[0]) *rec = self ? (void *)&self->hle_ring[self->hle_pos++ & 63]
-                                                  : (void *)&no_thread_ring[no_thread_pos++ & 63];
+        uint32_t cur_pos = self ? self->hle_pos : no_thread_pos;
+        __typeof__(no_thread_ring[0]) *rec = self ? (void *)&self->hle_ring[cur_pos & 63]
+                                                  : (void *)&no_thread_ring[cur_pos & 63];
         rec->thunk = i;
         rec->esp = ctx->esp;
         rec->ret = ret;
+        rec->eax_after = 0;
+        if (self) __atomic_store_n(&self->hle_pos, cur_pos + 1, __ATOMIC_RELEASE);
+        else no_thread_pos = cur_pos + 1;
         if (self) self->in_hle = i + 1;
         if (count_hle_calls) __atomic_fetch_add(&t->calls, 1, __ATOMIC_RELAXED);
         /* ME_PC_TRACE_DLL=<dll>: the first 20000 calls into that DLL with arguments and result. */
@@ -1032,6 +1039,49 @@ static void stall_watch(void *arg)
 void rt_start_stall_watch(void)
 {
     if (getenv("ME_PC_STALL_DUMP")) { count_hle_calls = 1; x86_dispatch_slow_enabled = 1; host_thread_start(stall_watch, NULL); }
+}
+
+void rt_set_startup_trace(int active)
+{
+    __atomic_store_n(&startup_trace_active, active ? 1 : 0, __ATOMIC_RELEASE);
+    int keep_slow = active || watch_ncalls || count_hle_calls || env_trace_active ||
+                    (getenv("ME_PC_TRACE_DLL") != NULL || getenv("ME_PC_TRACE_MOD") != NULL);
+    __atomic_store_n(&x86_dispatch_slow_enabled, keep_slow ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+/* Lock-free startup hang snapshot (no signals, no dladdr). Safe to call from a detached watchdog thread. */
+void rt_dump_startup_hang(unsigned elapsed_s)
+{
+    int nt = __atomic_load_n(&nall_threads, __ATOMIC_ACQUIRE);
+    if (nt > 256) nt = 256;
+    uint32_t n_th = __atomic_load_n(&nthunks, __ATOMIC_ACQUIRE);
+    Thunk *th_tbl = __atomic_load_n(&thunks, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < nt; i++) {
+        RtThread *t = __atomic_load_n(&all_threads[i], __ATOMIC_ACQUIRE);
+        if (!t) continue;
+        uint32_t h = t->in_hle;
+        const char *hname = (th_tbl && h > 0 && h <= n_th && th_tbl[h - 1].name) ? th_tbl[h - 1].name : "none";
+        rt_log("HANG_WATCHDOG: t=%us thread=%#x (%s) last_dispatch=%#x ret=%#x in_hle=%s",
+               elapsed_s, t->id, t->name[0] ? t->name : "?",
+               t->last_target, t->last_ret, hname);
+    }
+    if (nt > 0 && th_tbl) {
+        RtThread *t = __atomic_load_n(&all_threads[0], __ATOMIC_ACQUIRE);
+        if (t) {
+            uint32_t pos = __atomic_load_n(&t->hle_pos, __ATOMIC_ACQUIRE);
+            uint32_t start = pos > 16u ? pos - 16u : 0u;
+            for (uint32_t k = start; k < pos; k++) {
+                uint32_t sl = k & 63u;
+                uint32_t th = t->hle_ring[sl].thunk;
+                if (th < n_th) {
+                    const char *dll = th_tbl[th].dll ? th_tbl[th].dll : "?";
+                    const char *nm = th_tbl[th].name ? th_tbl[th].name : "?";
+                    rt_log("HANG_HLE: %s!%s ret=%#x -> %#x", dll, nm,
+                           t->hle_ring[sl].ret, t->hle_ring[sl].eax_after);
+                }
+            }
+        }
+    }
 }
 
 uint32_t rt_peb(void) { return peb_addr; }

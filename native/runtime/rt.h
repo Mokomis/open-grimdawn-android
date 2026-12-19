@@ -117,6 +117,8 @@ typedef struct RtThread {
     char name[32];           /* set by the guest (MS_VC_EXCEPTION), for diagnostics */
 } RtThread;
 void rt_start_stall_watch(void);
+void rt_set_startup_trace(int active);
+void rt_dump_startup_hang(unsigned elapsed_s);
 RtThread *rt_thread_self(void);
 uint32_t rt_peb(void);
 RtThread *rt_thread_create_main(uint32_t stack_size);

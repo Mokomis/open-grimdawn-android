@@ -82,7 +82,6 @@ static ANativeActivity *g_ogd_activity;
 static pthread_t g_guest_thread;
 static int g_guest_started;
 extern volatile int g_ogd_first_present_seen;
-static uint64_t g_guest_start_ms = 0;
 static uint64_t ogd_now_ms(void);
 
 /* ---- Opt-in SIGPROF CPU hot-spot sampler (gated on <root>/profile.trigger) ---- */
@@ -1374,11 +1373,26 @@ static void ogd_ensure_android_options(const char *root)
 
 static void ogd_install_rumble_hooks(RtModule *engine_mod, RtModule *game_mod);
 
+static void *ogd_hang_watchdog_thread(void *arg)
+{
+    (void)arg;
+    static const unsigned delays[3] = {3u, 5u, 7u};
+    unsigned elapsed = 0;
+    for (int i = 0; i < 3; i++) {
+        sleep(delays[i]);
+        elapsed += delays[i];
+        if (g_ogd_first_present_seen) return NULL;
+        rt_dump_startup_hang(elapsed);
+    }
+    return NULL;
+}
+
 static void *ogd_guest_thread(void *arg)
 {
     (void)arg;
     const char *root = getenv("OGD_GAME_ROOT");
     if (root && *root) chdir(root);
+    rename("pc-runtime.log", "pc-runtime.prev.log");
     ogd_ensure_android_options(root);
 
     rt_mem_init();
@@ -1421,6 +1435,18 @@ static void *ogd_guest_thread(void *arg)
 
     RtThread *main_th = rt_thread_create_main(1u << 20);
     X86Ctx *ctx = &main_th->ctx;
+    rt_set_startup_trace(1);
+    {
+        pthread_t wd;
+        pthread_attr_t wd_attr;
+        pthread_attr_init(&wd_attr);
+        pthread_attr_setdetachstate(&wd_attr, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&wd_attr, 512u << 10);
+        if (pthread_create(&wd, &wd_attr, ogd_hang_watchdog_thread, NULL) == 0) {
+            rt_log("OGD_WATCHDOG_ARMED thresholds=3s,8s,15s");
+        }
+        pthread_attr_destroy(&wd_attr);
+    }
 
     RtModule *mods[6];
     mods[0] = load_rebased_mod(root, "Direct3D11.dll", "Direct3D11.dll", x86_fns_direct3d11, x86_fns_direct3d11_count);
@@ -1470,8 +1496,6 @@ static void ogd_on_app_cmd(struct android_app *app, int32_t cmd)
             rt_android_set_window(app->window);
             if (!g_guest_started) {
                 g_guest_started = 1;
-                g_guest_start_ms = ogd_now_ms();
-                rt_log("OGD_WATCHDOG_ARMED start_ms=%llu", (unsigned long long)g_guest_start_ms);
                 pthread_attr_t attr;
                 pthread_attr_init(&attr);
                 pthread_attr_setstacksize(&attr, 8u << 20);
@@ -2459,15 +2483,11 @@ void android_main(struct android_app *app)
         if (app->destroyRequested) return;
 
         {
-            static int hang_dumps = 0;
-            if (g_guest_started && g_guest_start_ms && !g_ogd_first_present_seen && hang_dumps < 2) {
-                uint64_t wait_ms = (hang_dumps == 0) ? 5000ull : 15000ull;
-                if (loop_now_ms >= g_guest_start_ms && (loop_now_ms - g_guest_start_ms) >= wait_ms) {
-                    ++hang_dumps;
-                    rt_log("HANG_WATCHDOG: no Present after %llums, sampling guest thread",
-                           (unsigned long long)(loop_now_ms - g_guest_start_ms));
-                    pthread_kill(g_guest_thread, SIGUSR2);
-                }
+            static int notified_first_present = 0;
+            if (!notified_first_present && g_ogd_first_present_seen) {
+                notified_first_present = 1;
+                rt_set_startup_trace(0);
+                ogd_android_call_void_method("markFirstFramePresented");
             }
         }
 

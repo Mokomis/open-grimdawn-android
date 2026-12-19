@@ -343,7 +343,10 @@ public final class OgdCrashReportActivity extends Activity {
                     "GPU ", "GPU_DRIVER ", "GPU_CAPS ", "VULKAN_SAFE_MODE ", "AF device", "OGD_VK"
             }, 6);
             File rtLog = new File(root, "pc-runtime.log");
-            appendMatchingLines(rtLog, sb, new String[]{"OGD_APP ", "FATAL:", "OGD_AUTOPRESET:", "OGD_FONT"}, 6);
+            appendMatchingLines(rtLog, sb, new String[]{
+                    "OGD_APP ", "FATAL:", "OGD_AUTOPRESET:", "OGD_FONT", "OGD_WATCHDOG_ARMED",
+                    "HANG_WATCHDOG:", "HANG_HLE:"
+            }, 24);
             File ini = new File(root, "scaling.ini");
             if (ini.isFile()) {
                 sb.append("scaling.ini: ");
@@ -495,6 +498,7 @@ public final class OgdCrashReportActivity extends Activity {
                 addLogTail(zip, new File(gameRoot, "scaling.ini"), "scaling.ini", 64 * 1024);
                 addLogTail(zip, new File(gameRoot, "ogd_vulkan.log"), "ogd_vulkan.log", LOG_LIMIT);
                 addLogTail(zip, new File(gameRoot, "pc-runtime.log"), "pc-runtime.log", LOG_LIMIT);
+                addLogTail(zip, new File(gameRoot, "pc-runtime.prev.log"), "pc-runtime.prev.log", LOG_LIMIT);
             }
             addExitTraces(zip);
         }
