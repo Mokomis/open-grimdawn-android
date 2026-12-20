@@ -663,6 +663,45 @@ void x86_dispatch_ic_miss(X86Ctx *ctx, uint32_t target, uint64_t *ic)
     x86_dispatch_slow(ctx, target);
 }
 
+#if X86_TSO
+uint16_t x86_ld16_unaligned(const void *p)
+{
+    uint16_t v;
+    memcpy(&v, p, 2);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return v;
+}
+uint32_t x86_ld32_unaligned(const void *p)
+{
+    uint32_t v;
+    memcpy(&v, p, 4);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return v;
+}
+uint64_t x86_ld64_unaligned(const void *p)
+{
+    uint64_t v;
+    memcpy(&v, p, 8);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return v;
+}
+void x86_st16_unaligned(void *p, uint16_t v)
+{
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memcpy(p, &v, 2);
+}
+void x86_st32_unaligned(void *p, uint32_t v)
+{
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memcpy(p, &v, 4);
+}
+void x86_st64_unaligned(void *p, uint64_t v)
+{
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memcpy(p, &v, 8);
+}
+#endif
+
 /* The calling thread's last 64 HLE calls (fatal errors). */
 static void rt_dump_hle_ring(void)
 {

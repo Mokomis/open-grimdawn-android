@@ -92,42 +92,12 @@ struct X86Ctx {
 #define X86_COLD_NOINLINE
 #endif
 #if X86_TSO
-static X86_COLD_NOINLINE uint16_t x86_ld16_unaligned(const void *p)
-{
-    uint16_t v;
-    memcpy(&v, p, 2);
-    __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    return v;
-}
-static X86_COLD_NOINLINE uint32_t x86_ld32_unaligned(const void *p)
-{
-    uint32_t v;
-    memcpy(&v, p, 4);
-    __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    return v;
-}
-static X86_COLD_NOINLINE uint64_t x86_ld64_unaligned(const void *p)
-{
-    uint64_t v;
-    memcpy(&v, p, 8);
-    __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    return v;
-}
-static X86_COLD_NOINLINE void x86_st16_unaligned(void *p, uint16_t v)
-{
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-    memcpy(p, &v, 2);
-}
-static X86_COLD_NOINLINE void x86_st32_unaligned(void *p, uint32_t v)
-{
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-    memcpy(p, &v, 4);
-}
-static X86_COLD_NOINLINE void x86_st64_unaligned(void *p, uint64_t v)
-{
-    __atomic_thread_fence(__ATOMIC_RELEASE);
-    memcpy(p, &v, 8);
-}
+uint16_t x86_ld16_unaligned(const void *p);
+uint32_t x86_ld32_unaligned(const void *p);
+uint64_t x86_ld64_unaligned(const void *p);
+void x86_st16_unaligned(void *p, uint16_t v);
+void x86_st32_unaligned(void *p, uint32_t v);
+void x86_st64_unaligned(void *p, uint64_t v);
 static inline uint8_t ld8(uint32_t a) { return __atomic_load_n((const uint8_t *)X86_PTR(a), __ATOMIC_ACQUIRE); }
 static inline uint16_t ld16(uint32_t a) {
     const void *p = (const void *)X86_PTR(a);
