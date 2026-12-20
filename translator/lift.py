@@ -141,7 +141,7 @@ def ebp_frame(insns, entry):
         if step >= 2 and t == "mov ebp, esp" and norm(insns[entry][1]) == "push ebx":
             setup_va = va
             break
-        if kind != X.K_NEXT and step > 0:
+        if kind != X.K_NONE and step > 0:
             break
         va += n
     if setup_va is None:
