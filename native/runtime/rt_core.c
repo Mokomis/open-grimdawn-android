@@ -639,13 +639,25 @@ void x86_dispatch_slow(X86Ctx *ctx, uint32_t target)
 
 void x86_dispatch_ic_miss(X86Ctx *ctx, uint32_t target, uint64_t *ic)
 {
-    if (X86_LIKELY(!x86_dispatch_slow_enabled && target != 0u && target < RT_THUNK_BASE)) {
-        uint32_t id = fn_find_id(target);
-        if (X86_LIKELY(id != 0u)) {
-            uint64_t packed = ((uint64_t)id << 32) | (uint64_t)target;
-            __atomic_store_n(ic, packed, __ATOMIC_RELAXED);
-            x86_fn_table[id](ctx);
-            return;
+    if (X86_LIKELY(!x86_dispatch_slow_enabled)) {
+        if ((uint32_t)(target - RT_THUNK_BASE) < 0x01000000u) {
+            uint32_t ti = (target - RT_THUNK_BASE) / RT_THUNK_STEP;
+            if (X86_LIKELY(ti < nthunks)) {
+                ThunkHot h = thunks_hot[ti];
+                if (X86_LIKELY(h.fn != NULL && !h.stub)) {
+                    h.fn(ctx);
+                    ctx->esp += 4u + 4u * h.nargs;
+                    return;
+                }
+            }
+        } else if (X86_LIKELY(target != 0u && target < RT_THUNK_BASE)) {
+            uint32_t id = fn_find_id(target);
+            if (X86_LIKELY(id != 0u)) {
+                uint64_t packed = ((uint64_t)id << 32) | (uint64_t)target;
+                __atomic_store_n(ic, packed, __ATOMIC_RELAXED);
+                x86_fn_table[id](ctx);
+                return;
+            }
         }
     }
     x86_dispatch_slow(ctx, target);

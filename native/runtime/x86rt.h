@@ -673,22 +673,10 @@ static inline void x86_dispatch(X86Ctx *ctx, uint32_t target)
 static inline void x86_dispatch_ic(X86Ctx *ctx, uint32_t target, uint64_t *ic)
 {
     if (X86_LIKELY(!x86_dispatch_slow_enabled)) {
-        if ((uint32_t)(target - 0xFE000000u) < 0x01000000u) {
-            uint32_t ti = (target - 0xFE000000u) >> 2;
-            if (X86_LIKELY(ti < x86_nthunks)) {
-                X86ThunkHot h = x86_thunks_hot[ti];
-                if (X86_LIKELY(h.fn != NULL && !h.stub)) {
-                    h.fn(ctx);
-                    ctx->esp += 4u + 4u * h.nargs;
-                    return;
-                }
-            }
-        } else {
-            uint64_t v = __atomic_load_n(ic, __ATOMIC_RELAXED);
-            if (X86_LIKELY((uint32_t)v == target && target != 0u)) {
-                x86_fn_table[v >> 32](ctx);
-                return;
-            }
+        uint64_t v = __atomic_load_n(ic, __ATOMIC_RELAXED);
+        if (X86_LIKELY((uint32_t)v == target && target != 0u)) {
+            x86_fn_table[v >> 32](ctx);
+            return;
         }
     }
     x86_dispatch_ic_miss(ctx, target, ic);
