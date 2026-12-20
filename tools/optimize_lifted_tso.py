@@ -59,6 +59,12 @@ RE_UNCOND_RETURN = re.compile(
 )
 RE_FLAG_REF = re.compile(r"\bx86_cc\b|&\s*F\b|\bF\.(?:op|bits|a|b|r|cin|cf|zf|sf|of|pf)\b")
 RE_LABEL = re.compile(r"^[ \t]*L_[0-9A-Fa-f]+:;")
+RE_DISPATCH_IC_CALL = re.compile(
+    r"^([ \t]*)\{ (uint32_t t = [^;]+;[^}]*?)x86_dispatch\(ctx, t\);( (?:X86_RELOAD;|\{ x86_resume_pop\([^)]+\); return; \}|return;) \})$"
+)
+RE_DISPATCH_IC_TAIL = re.compile(
+    r"^([ \t]*)\{ (X86_SPILL; )x86_dispatch\(ctx, ([a-zA-Z0-9_]+)\);( (?:return;|\{ x86_resume_pop\([^)]+\); return; \}) \})$"
+)
 
 REP_REPLACEMENTS = [
     (
@@ -186,6 +192,30 @@ def transform_dead_flags(text: str, counts: dict[str, int]) -> str:
     return "".join(out)
 
 
+def transform_inline_cache(text: str, counts: dict[str, int]) -> str:
+    """Wrap indirect/vtable x86_dispatch(ctx, t) sites with a 1-entry monomorphic inline cache."""
+    if "x86_dispatch(ctx," not in text:
+        return text
+    lines = text.splitlines(keepends=False)
+    changed = 0
+    for i, line in enumerate(lines):
+        if "x86_dispatch(ctx," not in line or "x86_dispatch_ic(" in line:
+            continue
+        m = RE_DISPATCH_IC_CALL.match(line)
+        if m:
+            lines[i] = f"{m.group(1)}{{ static uint64_t _x86_ic = 0; {m.group(2)}x86_dispatch_ic(ctx, t, &_x86_ic);{m.group(3)}"
+            changed += 1
+            continue
+        m2 = RE_DISPATCH_IC_TAIL.match(line)
+        if m2:
+            lines[i] = f"{m2.group(1)}{{ static uint64_t _x86_ic = 0; {m2.group(2)}x86_dispatch_ic(ctx, {m2.group(3)}, &_x86_ic);{m2.group(4)}"
+            changed += 1
+    if changed:
+        counts["inline_cache"] += changed
+        return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    return text
+
+
 def optimize_tree(lifted_dir: Path, rebased_dir: Path, dry_run: bool) -> dict[str, int]:
     counts: dict[str, int] = {
         "files_modified": 0,
@@ -198,6 +228,7 @@ def optimize_tree(lifted_dir: Path, rebased_dir: Path, dry_run: bool) -> dict[st
         "aligned_ebp_sites": 0,
         "rdata_ld": 0,
         "dead_flags": 0,
+        "inline_cache": 0,
         "rep_movsb": 0,
         "rep_movsw": 0,
         "rep_movsd": 0,
@@ -245,6 +276,7 @@ def optimize_tree(lifted_dir: Path, rebased_dir: Path, dry_run: bool) -> dict[st
                     counts[key] += n
 
             s = transform_dead_flags(s, counts)
+            s = transform_inline_cache(s, counts)
 
             if s != orig:
                 counts["files_modified"] += 1

@@ -427,14 +427,33 @@ uint32_t rt_heap_realloc(uint32_t p, uint32_t size, int zero)
 /* ------------------------------------------------------------------ dispatch */
 
 #define FN_HASH_BITS 20
-static struct { uint32_t addr; X86Fn fn; } fn_hash[1u << FN_HASH_BITS];
+X86Fn x86_fn_table[X86_FN_TABLE_MAX];
+static uint32_t x86_fn_count = 1u; /* slot 0 reserved */
+static struct { uint32_t addr, id; X86Fn fn; } fn_hash[1u << FN_HASH_BITS];
 
 static void fn_add(uint32_t addr, X86Fn fn)
 {
     uint32_t h = (addr * 2654435761u) >> (32 - FN_HASH_BITS);
     while (fn_hash[h].fn && fn_hash[h].addr != addr) h = (h + 1) & ((1u << FN_HASH_BITS) - 1);
+    if (fn_hash[h].fn && fn_hash[h].id) {
+        __atomic_store_n(&x86_fn_table[fn_hash[h].id], fn, __ATOMIC_RELEASE);
+    } else if (x86_fn_count < X86_FN_TABLE_MAX) {
+        uint32_t id = x86_fn_count++;
+        fn_hash[h].id = id;
+        __atomic_store_n(&x86_fn_table[id], fn, __ATOMIC_RELEASE);
+    }
     fn_hash[h].addr = addr;
     fn_hash[h].fn = fn;
+}
+
+static uint32_t fn_find_id(uint32_t addr)
+{
+    uint32_t h = (addr * 2654435761u) >> (32 - FN_HASH_BITS);
+    while (fn_hash[h].fn) {
+        if (fn_hash[h].addr == addr) return fn_hash[h].id;
+        h = (h + 1) & ((1u << FN_HASH_BITS) - 1);
+    }
+    return 0u;
 }
 
 static X86Fn fn_find(uint32_t addr)
@@ -613,6 +632,20 @@ void x86_dispatch_slow(X86Ctx *ctx, uint32_t target)
                 }
     }
     fn(ctx);
+}
+
+void x86_dispatch_ic_miss(X86Ctx *ctx, uint32_t target, uint64_t *ic)
+{
+    if (X86_LIKELY(!x86_dispatch_slow_enabled && target != 0u && target < RT_THUNK_BASE)) {
+        uint32_t id = fn_find_id(target);
+        if (X86_LIKELY(id != 0u)) {
+            uint64_t packed = ((uint64_t)id << 32) | (uint64_t)target;
+            __atomic_store_n(ic, packed, __ATOMIC_RELAXED);
+            x86_fn_table[id](ctx);
+            return;
+        }
+    }
+    x86_dispatch_slow(ctx, target);
 }
 
 /* The calling thread's last 64 HLE calls (fatal errors). */

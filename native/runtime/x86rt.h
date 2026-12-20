@@ -650,8 +650,11 @@ static inline float sse_min(float a, float b) { return a < b ? a : b; }
 static inline float sse_max(float a, float b) { return a > b ? a : b; }
 
 /* Services the generated code calls; provided by the runtime (or the test harness). */
+#define X86_FN_TABLE_MAX 131072u
+extern X86Fn x86_fn_table[X86_FN_TABLE_MAX];
 extern int x86_dispatch_slow_enabled;
 void x86_dispatch_slow(X86Ctx *ctx, uint32_t target); /* slow path / HLE thunks / cache miss */
+void x86_dispatch_ic_miss(X86Ctx *ctx, uint32_t target, uint64_t *ic);
 static inline void x86_dispatch(X86Ctx *ctx, uint32_t target)
 {
     if (X86_LIKELY(!x86_dispatch_slow_enabled && ctx->dcache != NULL && (uint32_t)(target - 1u) < 0xFDFFFFFFu)) {
@@ -662,6 +665,15 @@ static inline void x86_dispatch(X86Ctx *ctx, uint32_t target)
         }
     }
     x86_dispatch_slow(ctx, target);
+}
+static inline void x86_dispatch_ic(X86Ctx *ctx, uint32_t target, uint64_t *ic)
+{
+    uint64_t v = __atomic_load_n(ic, __ATOMIC_RELAXED);
+    if (X86_LIKELY((uint32_t)v == target && target != 0u && !x86_dispatch_slow_enabled)) {
+        x86_fn_table[v >> 32](ctx);
+        return;
+    }
+    x86_dispatch_ic_miss(ctx, target, ic);
 }
 void x86_trap(X86Ctx *ctx, uint32_t addr, const char *why) __attribute__((noreturn));
 /* cpuid: the runtime reports the processor the guest sees (leaf in *eax, subleaf in *ecx). */

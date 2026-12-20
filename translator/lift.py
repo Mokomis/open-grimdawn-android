@@ -460,15 +460,15 @@ class FnLifter:
         if kind == X.K_CALL_IAT:
             # Import slots and global function pointers alike: the loader fills import slots
             # with the guest address of the export (a lifted function or an HLE thunk).
-            e(f"{{ uint32_t t = ld32(0x{tgt:X}u); esp -= 4; st32(esp, 0x{nxt:X}u); {self.spill()} "
-              f"x86_dispatch(ctx, t); {self.reload()} }}")
+            e(f"{{ static uint64_t _x86_ic = 0; uint32_t t = ld32(0x{tgt:X}u); esp -= 4; st32(esp, 0x{nxt:X}u); {self.spill()} "
+              f"x86_dispatch_ic(ctx, t, &_x86_ic); {self.reload()} }}")
             if tgt in self.L.noreturn_slots:
                 e(f"x86_trap(ctx, 0x{va:X}u, \"noreturn import returned\");")
             return
         if kind == X.K_CALL_IND:
             op = Op(rest)
-            e(f"{{ uint32_t t = {self.rd(op, 32)}; esp -= 4; st32(esp, 0x{nxt:X}u); {self.spill()} "
-              f"x86_dispatch(ctx, t); {self.reload()} }}")
+            e(f"{{ static uint64_t _x86_ic = 0; uint32_t t = {self.rd(op, 32)}; esp -= 4; st32(esp, 0x{nxt:X}u); {self.spill()} "
+              f"x86_dispatch_ic(ctx, t, &_x86_ic); {self.reload()} }}")
             return
         if kind == X.K_JMP:
             self.goto_or_tail(tgt)
@@ -502,10 +502,10 @@ class FnLifter:
             return
         if kind == X.K_JMP_IND:
             op = Op(rest)
-            e(f"{{ uint32_t t = {self.rd(op, 32)}; {self.spill()} x86_dispatch(ctx, t); return; }}")
+            e(f"{{ static uint64_t _x86_ic = 0; uint32_t t = {self.rd(op, 32)}; {self.spill()} x86_dispatch_ic(ctx, t, &_x86_ic); return; }}")
             return
         if kind == X.K_JMP_IAT:
-            e(f"{{ uint32_t t = ld32(0x{tgt:X}u); {self.spill()} x86_dispatch(ctx, t); return; }}")
+            e(f"{{ static uint64_t _x86_ic = 0; uint32_t t = ld32(0x{tgt:X}u); {self.spill()} x86_dispatch_ic(ctx, t, &_x86_ic); return; }}")
             return
         if kind == X.K_RET:
             p = va - self.L.tva
