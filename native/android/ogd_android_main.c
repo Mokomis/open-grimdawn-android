@@ -472,6 +472,8 @@ static pthread_once_t g_prime_once = PTHREAD_ONCE_INIT;
 static unsigned g_prime_cpus[8];
 static unsigned g_prime_count;
 static unsigned g_prime_cap;
+static unsigned g_second_cpu;
+static unsigned g_second_cap;
 static _Atomic int32_t g_ogd_main_tid;
 static _Atomic int32_t g_ogd_rt_tid;
 
@@ -480,6 +482,9 @@ static void ogd_discover_prime_cpus(void)
     unsigned max_cap = 0, min_cap = ~0u;
     unsigned tmp[8];
     unsigned count = 0;
+    unsigned all_cpus[32];
+    unsigned all_caps[32];
+    unsigned all_count = 0;
 
     for (unsigned cpu = 0; cpu < 32; ++cpu) {
         unsigned cap = 0;
@@ -501,6 +506,10 @@ static void ogd_discover_prime_cpus(void)
         }
         if (!ok) continue;
 
+        all_cpus[all_count] = cpu;
+        all_caps[all_count] = cap;
+        all_count++;
+
         if (cap < min_cap) min_cap = cap;
         if (cap > max_cap) {
             max_cap = cap;
@@ -517,9 +526,27 @@ static void ogd_discover_prime_cpus(void)
         g_prime_count = count;
         g_prime_cap = max_cap;
         for (unsigned i = 0; i < count; ++i) mask |= (1u << tmp[i]);
+
+        if (count > 1) {
+            g_second_cpu = g_prime_cpus[1];
+            g_second_cap = g_prime_cap;
+        } else {
+            unsigned best_cpu = g_prime_cpus[0];
+            unsigned best_cap = 0;
+            for (unsigned i = 0; i < all_count; ++i) {
+                if (all_cpus[i] == g_prime_cpus[0]) continue;
+                if (all_caps[i] > best_cap || (all_caps[i] == best_cap && all_cpus[i] > best_cpu)) {
+                    best_cpu = all_cpus[i];
+                    best_cap = all_caps[i];
+                }
+            }
+            g_second_cpu = best_cpu;
+            g_second_cap = best_cap ? best_cap : g_prime_cap;
+        }
     }
-    rt_log("OGD_PERF: discover prime_count=%u min=%u max=%u mask=0x%x",
-           g_prime_count, min_cap == ~0u ? 0u : min_cap, max_cap, mask);
+    rt_log("OGD_PERF: discover prime_count=%u min=%u max=%u mask=0x%x second=cpu%u(cap=%u)",
+           g_prime_count, min_cap == ~0u ? 0u : min_cap, max_cap, mask,
+           g_second_cpu, g_second_cap);
 }
 
 static void ogd_apply_main_affinity(void)
@@ -537,7 +564,7 @@ static void ogd_apply_main_affinity(void)
     }
 }
 
-static void ogd_try_pin_prime_core(const char *role, unsigned cpu, int32_t tid,
+static void ogd_try_pin_prime_core(const char *role, unsigned cpu, unsigned cap, int32_t tid,
                                    _Atomic int *done, _Atomic int *attempts,
                                    _Atomic int *cooldown)
 {
@@ -554,8 +581,8 @@ static void ogd_try_pin_prime_core(const char *role, unsigned cpu, int32_t tid,
     CPU_ZERO(&set);
     CPU_SET(cpu, &set);
     if (sched_setaffinity(0, sizeof(set), &set) == 0) {
-        rt_log("OGD_PERF: pinned %s thread tid=%d to prime core cpu%u (mask=0x%x cap=%u)",
-               role, (int)tid, cpu, 1u << cpu, g_prime_cap);
+        rt_log("OGD_PERF: pinned %s thread tid=%d to core cpu%u (mask=0x%x cap=%u)",
+               role, (int)tid, cpu, 1u << cpu, cap);
         atomic_store_explicit(done, 1, memory_order_release);
     } else {
         int cur = atomic_fetch_add_explicit(attempts, 1, memory_order_relaxed) + 1;
@@ -578,7 +605,7 @@ void ogd_pin_main_core_once(void)
     pthread_once(&g_prime_once, ogd_discover_prime_cpus);
     int32_t tid = (int32_t)gettid();
     atomic_store_explicit(&g_ogd_main_tid, tid, memory_order_release);
-    ogd_try_pin_prime_core("main", g_prime_cpus[0], tid, &done, &attempts, &cooldown);
+    ogd_try_pin_prime_core("main", g_prime_cpus[0], g_prime_cap, tid, &done, &attempts, &cooldown);
 }
 
 void ogd_pin_render_core_once(void)
@@ -592,8 +619,7 @@ void ogd_pin_render_core_once(void)
 
     pthread_once(&g_prime_once, ogd_discover_prime_cpus);
     atomic_store_explicit(&g_ogd_rt_tid, tid, memory_order_release);
-    unsigned cpu = g_prime_cpus[g_prime_count > 1 ? 1 : 0];
-    ogd_try_pin_prime_core("render", cpu, tid, &done, &attempts, &cooldown);
+    ogd_try_pin_prime_core("render", g_second_cpu, g_second_cap, tid, &done, &attempts, &cooldown);
 }
 
 typedef struct APerformanceHintManager APerformanceHintManager;
