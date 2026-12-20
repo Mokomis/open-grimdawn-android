@@ -165,11 +165,11 @@ def build_apk(args) -> Path:
                 apk.writestr(entry, compiled.read(entry))
             if dex_file is not None and dex_file.is_file():
                 apk.write(dex_file, "classes.dex")
-            apk.write(library, f"lib/arm64-v8a/{library.name}", compress_type=ZIP_STORED)
+            apk.write(library, "lib/arm64-v8a/libgrimdawn.so", compress_type=ZIP_STORED)
             if args.steam_library:
                 steam_lib = args.steam_library.resolve()
                 if steam_lib.is_file():
-                    apk.write(steam_lib, f"lib/arm64-v8a/{steam_lib.name}", compress_type=ZIP_STORED)
+                    apk.write(steam_lib, "lib/arm64-v8a/libgrimdawn_steam.so", compress_type=ZIP_STORED)
             for hook_name in ("libhook_impl.so", "libmain_hook.so", "libfile_redirect_hook.so", "libgsl_alloc_hook.so"):
                 hook_path = library.with_name(hook_name)
                 if not hook_path.is_file():

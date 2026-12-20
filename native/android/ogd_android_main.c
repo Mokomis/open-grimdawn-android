@@ -1387,11 +1387,32 @@ static void *ogd_hang_watchdog_thread(void *arg)
     return NULL;
 }
 
+#ifdef OGD_PGO_GEN
+extern void __llvm_profile_set_filename(const char *Name);
+extern int __llvm_profile_write_file(void);
+static atomic_int g_pgo_file_ready = 0;
+static void ogd_pgo_flush_now(const char *reason)
+{
+    if (!atomic_load_explicit(&g_pgo_file_ready, memory_order_acquire)) return;
+    int rc = __llvm_profile_write_file();
+    rt_log("OGD_PGO_FLUSH: reason=%s rc=%d", reason ? reason : "?", rc);
+}
+#endif
+
 static void *ogd_guest_thread(void *arg)
 {
     (void)arg;
     const char *root = getenv("OGD_GAME_ROOT");
     if (root && *root) chdir(root);
+#ifdef OGD_PGO_GEN
+    {
+        char prof_path[1024];
+        if (root && *root) snprintf(prof_path, sizeof(prof_path), "%s/ogd.profraw", root);
+        else snprintf(prof_path, sizeof(prof_path), "ogd.profraw");
+        __llvm_profile_set_filename(prof_path);
+        atomic_store_explicit(&g_pgo_file_ready, 1, memory_order_release);
+    }
+#endif
     rename("pc-runtime.log", "pc-runtime.prev.log");
     ogd_ensure_android_options(root);
 
@@ -1512,6 +1533,9 @@ static void ogd_on_app_cmd(struct android_app *app, int32_t cmd)
         }
         break;
     case APP_CMD_TERM_WINDOW:
+#ifdef OGD_PGO_GEN
+        ogd_pgo_flush_now("term_window");
+#endif
         oa_window_publish(NULL);
         rt_android_set_window(NULL);
         ogd_dsound_set_muted(1);
@@ -1525,6 +1549,9 @@ static void ogd_on_app_cmd(struct android_app *app, int32_t cmd)
         ogd_dsound_set_muted(1);
         break;
     case APP_CMD_PAUSE:
+#ifdef OGD_PGO_GEN
+        ogd_pgo_flush_now("pause");
+#endif
         rt_android_set_foreground(0);
         ogd_dsound_set_muted(1);
         break;
@@ -2523,6 +2550,13 @@ void android_main(struct android_app *app)
                 rt_set_startup_trace(0);
                 ogd_android_call_void_method("markFirstFramePresented");
             }
+#ifdef OGD_PGO_GEN
+            static uint64_t last_pgo_flush_ms = 0;
+            if (g_ogd_first_present_seen && (last_pgo_flush_ms == 0 || (loop_now_ms - last_pgo_flush_ms) >= 15000ull)) {
+                last_pgo_flush_ms = loop_now_ms;
+                ogd_pgo_flush_now("periodic_15s");
+            }
+#endif
         }
 
         {

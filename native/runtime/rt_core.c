@@ -467,11 +467,14 @@ static X86Fn fn_find(uint32_t addr)
 }
 
 typedef struct { char dll[64], name[512]; HleFn fn; uint8_t nargs, stub, called; uint32_t calls; } Thunk;
-typedef struct { HleFn fn; uint8_t nargs, stub; } ThunkHot;
+typedef X86ThunkHot ThunkHot;
 int rt_stub_for(const char *dll, const char *name, HleFn *fn, uint8_t *nargs, int *is_data);
 static Thunk *thunks;
-static ThunkHot *thunks_hot;
-static uint32_t nthunks, cap_thunks;
+X86ThunkHot *x86_thunks_hot;
+uint32_t x86_nthunks;
+#define thunks_hot x86_thunks_hot
+#define nthunks x86_nthunks
+static uint32_t cap_thunks;
 static const HleDef **hle_sets;
 static size_t *hle_set_len, n_hle_sets;
 static HostMutex *thunk_lock;

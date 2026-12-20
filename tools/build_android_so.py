@@ -55,6 +55,9 @@ def main() -> None:
                     help="target binary edition (gog or steam)")
     ap.add_argument("--output", type=Path, default=None)
     ap.add_argument("--rebuild", action="store_true", help="force recompilation of all objects")
+    pgo_grp = ap.add_mutually_exclusive_group()
+    pgo_grp.add_argument("--pgo-gen", action="store_true", help="build instrumented binary for PGO profile capture")
+    pgo_grp.add_argument("--pgo-use", type=Path, default=None, help="path to merged .profdata for PGO optimization")
     args = ap.parse_args()
 
     is_steam = (args.edition == "steam")
@@ -75,7 +78,8 @@ def main() -> None:
     out_dir = args.output.parent
     out_dir.mkdir(parents=True, exist_ok=True)
     shader_headers = out_dir / "shader-headers"
-    obj_root = out_dir / ("obj_steam" if is_steam else "obj")
+    pgo_suffix = "_pgo_gen" if args.pgo_gen else ("_pgo_use" if args.pgo_use else "")
+    obj_root = out_dir / (("obj_steam" if is_steam else "obj") + pgo_suffix)
     lifted_root = REPO / ("build/lifted_steam" if is_steam else "build/lifted")
     inc_root = REPO / ("build/inc_steam" if is_steam else "build/inc")
 
@@ -97,6 +101,13 @@ def main() -> None:
     ]
     if is_steam:
         common.append("-DOGD_STEAM_BUILD=1")
+    if args.pgo_gen:
+        common.extend(["-fprofile-generate", "-DOGD_PGO_GEN=1"])
+    elif args.pgo_use is not None:
+        profdata = args.pgo_use.resolve()
+        if not profdata.is_file():
+            raise FileNotFoundError(f"PGO profdata not found: {profdata}")
+        common.extend([f"-fprofile-use={profdata}", "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date"])
     inc_common = [
         "-I", str(REPO / "native/runtime"),
         "-I", str(REPO / "native/third_party"),
@@ -288,7 +299,7 @@ def main() -> None:
     rsp = out_dir / "objects.rsp"
     rsp.write_text("\n".join(f'"{o.as_posix()}"' for o in all_objs) + "\n", encoding="utf-8")
 
-    lto_cache_dir = out_dir / ("lto_cache_steam" if is_steam else "lto_cache")
+    lto_cache_dir = out_dir / (("lto_cache_steam" if is_steam else "lto_cache") + pgo_suffix)
     lto_cache_dir.mkdir(parents=True, exist_ok=True)
     link_cmd = [
         str(clangxx),
@@ -317,6 +328,10 @@ def main() -> None:
                          "-Wl,--wrap=f_100CDF50", "-Wl,--wrap=f_100D0140", "-Wl,--wrap=f_100D0850",
                          "-Wl,--wrap=f_100D0C10", "-Wl,--wrap=f_100D0CE0", "-Wl,--wrap=f_100B1D70"])
     link_cmd.extend(["-lm", "-llog", "-landroid", "-laaudio", "-lz", "-ldl"])
+    if args.pgo_gen:
+        link_cmd.append("-fprofile-generate")
+    elif args.pgo_use is not None:
+        link_cmd.append(f"-fprofile-use={args.pgo_use.resolve()}")
     print(f"Linking {args.output} ({len(all_objs)} objects)...", flush=True)
     res = subprocess.run(link_cmd, capture_output=True, text=True)
     if res.returncode != 0:
