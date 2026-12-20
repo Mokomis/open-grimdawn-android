@@ -321,12 +321,14 @@ def main() -> None:
     if not is_steam:
         link_cmd.extend(["-Wl,--wrap=f_1021E5D0", "-Wl,--wrap=f_10164840", "-Wl,--wrap=f_1004DA80",
                          "-Wl,--wrap=f_100D1D60", "-Wl,--wrap=f_100D3F50", "-Wl,--wrap=f_100D4660",
-                         "-Wl,--wrap=f_100D4A20", "-Wl,--wrap=f_100D4AF0", "-Wl,--wrap=f_100B5B90"])
+                         "-Wl,--wrap=f_100D4A20", "-Wl,--wrap=f_100D4AF0", "-Wl,--wrap=f_100B5B90",
+                         "-Wl,--wrap=f_10112D50", "-Wl,--wrap=f_10220D00", "-Wl,--wrap=f_10220DC0"])
     else:
         link_cmd.extend(["-Wl,--wrap=f_004C8EF0", "-Wl,--wrap=f_004C9A80",
                          "-Wl,--wrap=f_10222EF0", "-Wl,--wrap=f_101631A0", "-Wl,--wrap=f_1004E940",
                          "-Wl,--wrap=f_100CDF50", "-Wl,--wrap=f_100D0140", "-Wl,--wrap=f_100D0850",
-                         "-Wl,--wrap=f_100D0C10", "-Wl,--wrap=f_100D0CE0", "-Wl,--wrap=f_100B1D70"])
+                         "-Wl,--wrap=f_100D0C10", "-Wl,--wrap=f_100D0CE0", "-Wl,--wrap=f_100B1D70",
+                         "-Wl,--wrap=f_10111190", "-Wl,--wrap=f_10225620", "-Wl,--wrap=f_102256E0"])
     link_cmd.extend(["-lm", "-llog", "-landroid", "-laaudio", "-lz", "-ldl"])
     if args.pgo_gen:
         link_cmd.append("-fprofile-generate")

@@ -168,6 +168,9 @@ void __wrap_f_100B5B90(X86Ctx *ctx)
     ogd_fast_get_param_float_ts(ctx, 0x103620E8u, 0x10363F2Cu, 0x10363F30u,
                                 0x1036248Cu, 0x100B5C12u, __real_f_100B5B90, __real_f_10164840);
 }
+void __wrap_f_10112D50(X86Ctx *ctx) { ogd_fast_frustum_classify_aabb(ctx); }
+void __wrap_f_10220D00(X86Ctx *ctx) { ogd_fast_transpose44(ctx); }
+void __wrap_f_10220DC0(X86Ctx *ctx) { ogd_fast_orthonormal_inverse44(ctx); }
 
 /* __thiscall uint32_t hash_map_uint32_find(ecx = map, out_ptr, key_ptr) */
 void ogd_fast_100CF750(X86Ctx *ctx)

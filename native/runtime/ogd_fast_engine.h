@@ -275,4 +275,95 @@ static inline void ogd_fast_get_param_float_ts(
     ctx->esp = sp + 8u;
 }
 
+/* __stdcall uint32_t FrustumClassifyAABB(center, half, frustum, mask_ptr) */
+static inline void ogd_fast_frustum_classify_aabb(X86Ctx *ctx)
+{
+    uint32_t sp = ctx->esp;
+    float center[3], half[3];
+    memcpy(center, (const void *)X86_PTR(lds32(sp + 4u)), sizeof(center));
+    memcpy(half, (const void *)X86_PTR(lds32(sp + 8u)), sizeof(half));
+    uint32_t frustum = lds32(sp + 12u);
+    uint32_t mask_ptr = lds32(sp + 16u);
+    uint32_t nplanes = ld32(frustum);
+    uint32_t result = 2u;
+
+    if (nplanes > 0u) {
+        float cx = center[0], cy = center[1], cz = center[2];
+        float hx = half[0], hy = half[1], hz = half[2];
+        float minx = cx - hx, maxx = cx + hx;
+        float miny = cy - hy, maxy = cy + hy;
+        float minz = cz - hz, maxz = cz + hz;
+        const uint8_t *p = (const uint8_t *)X86_PTR(frustum + 4u);
+        uint32_t mask = ld32(mask_ptr);
+
+        for (uint32_t i = 0; i < nplanes; ++i, p += 16) {
+            uint32_t bit = 1u << (i & 31u);
+            if (!(mask & bit)) continue;
+            float plane[4];
+            memcpy(plane, p, sizeof(plane));
+            float nx = plane[0], ny = plane[1], nz = plane[2], d = plane[3];
+            float px = (nx < 0.0f) ? minx : maxx;
+            float py = (ny < 0.0f) ? miny : maxy;
+            float pz = (nz < 0.0f) ? minz : maxz;
+            if (px * nx + py * ny + pz * nz + d < 0.0f) {
+                ctx->eax = 0u;
+                ctx->esp = sp + 20u;
+                return;
+            }
+            float qx = (nx < 0.0f) ? maxx : minx;
+            float qy = (ny < 0.0f) ? maxy : miny;
+            float qz = (nz < 0.0f) ? maxz : minz;
+            if (qx * nx + qy * ny + qz * nz + d < 0.0f) {
+                result = 1u;
+            } else {
+                mask &= ~bit;
+                st32(mask_ptr, mask);
+            }
+        }
+    }
+    ctx->eax = result;
+    ctx->esp = sp + 20u;
+}
+
+/* __thiscall uint32_t Transpose44(ecx = in, [esp+4] = out) -> returns eax = out, esp += 8 */
+static inline void ogd_fast_transpose44(X86Ctx *ctx)
+{
+    uint32_t sp = ctx->esp;
+    uint32_t out_ptr = lds32(sp + 4u);
+    uint32_t m[16], o[16];
+    memcpy(m, (const void *)X86_PTR(ctx->ecx), sizeof(m));
+    o[0]  = m[0];  o[1]  = m[4];  o[2]  = m[8];  o[3]  = m[12];
+    o[4]  = m[1];  o[5]  = m[5];  o[6]  = m[9];  o[7]  = m[13];
+    o[8]  = m[2];  o[9]  = m[6];  o[10] = m[10]; o[11] = m[14];
+    o[12] = m[3];  o[13] = m[7];  o[14] = m[11]; o[15] = m[15];
+    memcpy((void *)X86_PTR(out_ptr), o, sizeof(o));
+    ctx->eax = out_ptr;
+    ctx->esp = sp + 8u;
+}
+
+/* __thiscall uint32_t OrthonormalInverse44(ecx = in, [esp+4] = out) -> returns eax = out, esp += 8 */
+static inline void ogd_fast_orthonormal_inverse44(X86Ctx *ctx)
+{
+    uint32_t sp = ctx->esp;
+    uint32_t out_ptr = lds32(sp + 4u);
+    float m[16], out[16];
+    memcpy(m, (const void *)X86_PTR(ctx->ecx), sizeof(m));
+
+    float m00 = m[0],  m01 = m[1],  m02 = m[2];
+    float m10 = m[4],  m11 = m[5],  m12 = m[6];
+    float m20 = m[8],  m21 = m[9],  m22 = m[10];
+    float tx  = m[12], ty  = m[13], tz  = m[14];
+
+    out[0]  = m00; out[1]  = m10; out[2]  = m20; out[3]  = 0.0f;
+    out[4]  = m01; out[5]  = m11; out[6]  = m21; out[7]  = 0.0f;
+    out[8]  = m02; out[9]  = m12; out[10] = m22; out[11] = 0.0f;
+    out[12] = -(tx * m00 + ty * m01 + tz * m02);
+    out[13] = -(tx * m10 + ty * m11 + tz * m12);
+    out[14] = -(tx * m20 + ty * m21 + tz * m22);
+    out[15] = 1.0f;
+    memcpy((void *)X86_PTR(out_ptr), out, sizeof(out));
+    ctx->eax = out_ptr;
+    ctx->esp = sp + 8u;
+}
+
 #endif
