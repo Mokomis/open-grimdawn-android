@@ -45,6 +45,21 @@ RE_EPILOGUE_EBP_POP = re.compile(
 RE_ANY_EBP_WRITE = re.compile(r"\bebp\s*=")
 RE_EBP_LDST = re.compile(r"\b(ld|st)(8|16|32|64|f)\(\(uint32_t\)\(ebp\b")
 
+RE_FULL_FLAG_WRITE = re.compile(
+    r"^([ \t]*)F\.op = FL_(?:ADD|SUB|LOGIC); F\.bits = (?:8|16|32); F\.a = [^;]+; F\.b = [^;]+; F\.r = [^;]+;( \})?$"
+)
+RE_XOR_ZERO_FLAG_WRITE = re.compile(
+    r"^([ \t]*[a-z0-9]+ = 0; )F\.op = FL_LOGIC; F\.bits = 32; F\.a = F\.b = F\.r = 0;$"
+)
+RE_BLOCK_BOUNDARY = re.compile(
+    r"^[ \t]*(?:L_[0-9A-Fa-f]+:;|\}\s*else\b|else\b|if\s*\(|switch\s*\(|case\b|default:|goto\b|while\s*\(|for\s*\()"
+)
+RE_UNCOND_RETURN = re.compile(
+    r"^[ \t]*(?:esp \+= \d+; X86_SPILL; )?(?:\{ x86_resume_pop\([^)]+\); )?return;(?: \})?$"
+)
+RE_FLAG_REF = re.compile(r"\bx86_cc\b|&\s*F\b|\bF\.(?:op|bits|a|b|r|cin|cf|zf|sf|of|pf)\b")
+RE_LABEL = re.compile(r"^[ \t]*L_[0-9A-Fa-f]+:;")
+
 REP_REPLACEMENTS = [
     (
         "rep_movsb",
@@ -121,6 +136,56 @@ def transform_aligned_ebp(text: str, counts: dict[str, int]) -> str:
     return "".join(out)
 
 
+def transform_dead_flags(text: str, counts: dict[str, int]) -> str:
+    """Conservative backward per-basic-block dead-flag elimination.
+
+    F is a C function-local struct (X86Flags F), so function calls cannot read it
+    and unconditional returns kill it. Any branch, loop, label, switch, or partial
+    flag op (FL_INC/DEC/ADC/SBB/F.cf/etc.) conservatively marks F live.
+    """
+    parts = re.split(r"(?=\nvoid f_[0-9A-Fa-f]+\()", text)
+    if len(parts) <= 1:
+        return text
+    out = [parts[0]]
+    for fn in parts[1:]:
+        lines = fn.splitlines(keepends=False)
+        flags_live = True
+        dropped = 0
+        for i in range(len(lines) - 1, -1, -1):
+            line = lines[i]
+            if RE_UNCOND_RETURN.match(line):
+                flags_live = False
+                continue
+            if RE_LABEL.match(line):
+                flags_live = True
+                continue
+            m = RE_FULL_FLAG_WRITE.match(line)
+            if m:
+                if not flags_live:
+                    if m.group(2):
+                        lines[i] = m.group(1) + "}"
+                    else:
+                        lines[i] = None
+                    dropped += 1
+                flags_live = False
+                continue
+            m2 = RE_XOR_ZERO_FLAG_WRITE.match(line)
+            if m2:
+                if not flags_live:
+                    lines[i] = m2.group(1).rstrip()
+                    dropped += 1
+                flags_live = False
+                continue
+            if RE_BLOCK_BOUNDARY.match(line) or RE_FLAG_REF.search(line) or "setjmp(" in line:
+                flags_live = True
+        if dropped:
+            counts["dead_flags"] += dropped
+            out.append("\n".join(l for l in lines if l is not None) + ("\n" if fn.endswith("\n") else ""))
+        else:
+            out.append(fn)
+    return "".join(out)
+
+
 def optimize_tree(lifted_dir: Path, rebased_dir: Path, dry_run: bool) -> dict[str, int]:
     counts: dict[str, int] = {
         "files_modified": 0,
@@ -132,6 +197,7 @@ def optimize_tree(lifted_dir: Path, rebased_dir: Path, dry_run: bool) -> dict[st
         "aligned_ebp_fns": 0,
         "aligned_ebp_sites": 0,
         "rdata_ld": 0,
+        "dead_flags": 0,
         "rep_movsb": 0,
         "rep_movsw": 0,
         "rep_movsd": 0,
@@ -177,6 +243,8 @@ def optimize_tree(lifted_dir: Path, rebased_dir: Path, dry_run: bool) -> dict[st
                 if n:
                     s = s.replace(old, new)
                     counts[key] += n
+
+            s = transform_dead_flags(s, counts)
 
             if s != orig:
                 counts["files_modified"] += 1

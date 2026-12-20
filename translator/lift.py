@@ -165,6 +165,51 @@ FS_LDST = re.compile(r"\b(ld|st)(8|16|32|64)\(\(uint32_t\)\(ctx->fs_base\b")
 CONST_LD = re.compile(r"\bld(8|16|32|64)\(\(uint32_t\)\((0x[0-9A-Fa-f]+)u\)\)")
 
 
+RE_FULL_FLAG_WRITE = re.compile(
+    r"^([ \t]*)F\.op = FL_(?:ADD|SUB|LOGIC); F\.bits = (?:8|16|32); F\.a = [^;]+; F\.b = [^;]+; F\.r = [^;]+;( \})?$"
+)
+RE_XOR_ZERO_FLAG_WRITE = re.compile(
+    r"^([ \t]*[a-z0-9]+ = 0; )F\.op = FL_LOGIC; F\.bits = 32; F\.a = F\.b = F\.r = 0;$"
+)
+RE_BLOCK_BOUNDARY = re.compile(
+    r"^[ \t]*(?:L_[0-9A-Fa-f]+:;|\}\s*else\b|else\b|if\s*\(|switch\s*\(|case\b|default:|goto\b|while\s*\(|for\s*\()"
+)
+RE_UNCOND_RETURN = re.compile(
+    r"^[ \t]*(?:esp \+= \d+; X86_SPILL; )?(?:\{ x86_resume_pop\([^)]+\); )?return;(?: \})?$"
+)
+RE_FLAG_REF = re.compile(r"\bx86_cc\b|&\s*F\b|\bF\.(?:op|bits|a|b|r|cin|cf|zf|sf|of|pf)\b")
+RE_LABEL = re.compile(r"^[ \t]*L_[0-9A-Fa-f]+:;")
+
+
+def eliminate_dead_flags(body):
+    """Conservative backward per-basic-block dead-flag elimination."""
+    lines = body.splitlines()
+    flags_live = True
+    for i in range(len(lines) - 1, -1, -1):
+        line = lines[i]
+        if RE_UNCOND_RETURN.match(line):
+            flags_live = False
+            continue
+        if RE_LABEL.match(line):
+            flags_live = True
+            continue
+        m = RE_FULL_FLAG_WRITE.match(line)
+        if m:
+            if not flags_live:
+                lines[i] = (m.group(1) + "}") if m.group(2) else None
+            flags_live = False
+            continue
+        m2 = RE_XOR_ZERO_FLAG_WRITE.match(line)
+        if m2:
+            if not flags_live:
+                lines[i] = m2.group(1).rstrip()
+            flags_live = False
+            continue
+        if RE_BLOCK_BOUNDARY.match(line) or RE_FLAG_REF.search(line) or "setjmp(" in line:
+            flags_live = True
+    return "\n".join(l for l in lines if l is not None)
+
+
 def stack_accesses(body, framed, ro_ranges=()):
     """Memory operands on the stack (esp-based; ebp-based in an ebp frame), TEB (fs_base),
     and constant loads from immutable read-only PE sections use unordered lds*/sts* helpers."""
@@ -377,6 +422,7 @@ class FnLifter:
         body = stack_accesses("\n".join(self.lines), ebp_frame(insns, self.entry), getattr(L, "ro_ranges", ()))
         if resume:
             body = body.replace(" return;", " { x86_resume_pop(ctx, &rs_); return; }")
+        body = eliminate_dead_flags(body)
         return f"void f_{self.entry:08X}(X86Ctx *X86_RESTRICT ctx)\n{{\n{body}\n}}\n"
 
     def insn(self, va, n, txt, kind, tgt):
