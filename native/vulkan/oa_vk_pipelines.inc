@@ -307,7 +307,7 @@ static VkPipeline build_pipeline(const pipe_key *k, VkPipelineLayout layout, VkP
 
 extern int oa_fast_draw_preparation;
 
-enum { OA_CANON_PIPE_CAP = 4096 };
+enum { OA_CANON_PIPE_CAP = 16384 };
 typedef struct {
     OaPipelineRecipe recipe;
     uint64_t recipe_hash;
@@ -319,6 +319,27 @@ typedef struct {
 } canon_pipe_entry;
 static canon_pipe_entry g_canon_pipes[OA_CANON_PIPE_CAP];
 static uint32_t g_canon_pipes_n, g_pipes_vk_built;
+
+static int grow_pipe_table(oa_context *c) {
+    uint32_t new_cap = g_pipes_cap * 2;
+    if (new_cap <= g_pipes_cap) return 0;
+    pipe_entry *np = (pipe_entry *)calloc(new_cap, sizeof(pipe_entry));
+    if (!np) return 0;
+    uint32_t nm = new_cap - 1;
+    for (uint32_t j = 0; j < g_pipes_cap; j++) {
+        if (!g_pipes[j].used) continue;
+        uint32_t pos = hash_bytes(&g_pipes[j].k, sizeof(g_pipes[j].k)) & nm;
+        while (np[pos].used) pos = (pos + 1) & nm;
+        np[pos] = g_pipes[j];
+    }
+    free(g_pipes);
+    g_pipes = np;
+    g_pipes_cap = new_cap;
+    if (c) c->selected_pipe = NULL;
+    if (g_ctx) g_ctx->selected_pipe = NULL;
+    logf_("pipeline table grown to %u (used=%u)", g_pipes_cap, g_pipes_n);
+    return 1;
+}
 
 static VkPipeline get_pipeline(oa_context *c, const pipe_key *k, int fast) {
     if (fast && c->selected_pipe && !memcmp(&c->selected_pipe->k, k, sizeof(*k))) {
@@ -334,7 +355,18 @@ static VkPipeline get_pipeline(oa_context *c, const pipe_key *k, int fast) {
         }
         i = (i + 1) & m;
     }
-    if (g_pipes_n + 1 >= g_pipes_cap) { logf_("pipeline table full"); return VK_NULL_HANDLE; }
+    if ((uint64_t)(g_pipes_n + 1) * 4u >= (uint64_t)g_pipes_cap * 3u) {
+        if (grow_pipe_table(c)) {
+            m = g_pipes_cap - 1;
+            i = hash_bytes(k, sizeof(*k)) & m;
+            while (g_pipes[i].used) i = (i + 1) & m;
+        }
+    }
+    if (g_pipes_n + 1 >= g_pipes_cap) {
+        static int logged_full = 0;
+        if (!logged_full) { logged_full = 1; logf_("pipeline table full"); }
+        return VK_NULL_HANDLE;
+    }
     g_pipes[i].k = *k;
 
     int can_canon = (k->vs && k->vs->recipe_id != 0);
@@ -378,7 +410,7 @@ static VkPipeline get_pipeline(oa_context *c, const pipe_key *k, int fast) {
     if (g_pipes[i].p) {
         __atomic_fetch_add(&g_pipes_vk_built, 1, __ATOMIC_RELAXED);
         ogd_precompile_record_pipeline(k);
-        if (can_canon && c_empty < OA_CANON_PIPE_CAP && g_canon_pipes_n < 3072) {
+        if (can_canon && c_empty < OA_CANON_PIPE_CAP && g_canon_pipes_n < 12288) {
             canon_pipe_entry *ce = &g_canon_pipes[c_empty];
             ce->recipe = canon_rec;
             ce->recipe_hash = canon_hash;
