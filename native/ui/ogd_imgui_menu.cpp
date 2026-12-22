@@ -92,6 +92,8 @@ struct MenuSettings {
     int ui_font = 0;        /* 0=original, 1=alegreya, 2=atkinson, 3=inter, 4=lexend */
     int af_mode = 2;        /* 0=game default, 1=8x, 2=16x */
     float cas_sharpness = 0.35f; /* 0.0..1.0 */
+    int edge_aa = 0;             /* 0/1 pre-UI subpixel edge AA */
+    float bloom_strength = 0.0f; /* 0.0..1.0 pre-UI emissive bloom */
     int shadow_2x = 1;      /* 0=native, 1=2x high-res */
 
     float dialogue_boost = 2.4f;
@@ -255,6 +257,12 @@ void load_settings_from_ini() {
                 cfg.cas_sharpness = strtof(v, nullptr);
                 if (cfg.cas_sharpness < 0.0f) cfg.cas_sharpness = 0.0f;
                 if (cfg.cas_sharpness > 1.0f) cfg.cas_sharpness = 1.0f;
+            } else if (!strcasecmp(k, "edge_aa")) {
+                cfg.edge_aa = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
+            } else if (!strcasecmp(k, "bloom_strength")) {
+                cfg.bloom_strength = strtof(v, nullptr);
+                if (cfg.bloom_strength < 0.0f) cfg.bloom_strength = 0.0f;
+                if (cfg.bloom_strength > 1.0f) cfg.bloom_strength = 1.0f;
             } else if (!strcasecmp(k, "shadow_2x")) {
                 cfg.shadow_2x = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
             } else if (!strcasecmp(k, "dialogue_boost")) {
@@ -341,6 +349,8 @@ void save_settings_to_ini() {
         fprintf(f, "ui_font = %d\n", g_cfg.ui_font);
         fprintf(f, "af_mode = %d\n", g_cfg.af_mode);
         fprintf(f, "cas_sharpness = %.2f\n", g_cfg.cas_sharpness);
+        fprintf(f, "edge_aa = %d\n", g_cfg.edge_aa ? 1 : 0);
+        fprintf(f, "bloom_strength = %.2f\n", g_cfg.bloom_strength);
         fprintf(f, "shadow_2x = %d\n", g_cfg.shadow_2x ? 1 : 0);
         fprintf(f, "dialogue_boost = %.2f\n", g_cfg.dialogue_boost);
         fprintf(f, "duck_floor = %.2f\n", g_cfg.duck_floor);
@@ -750,6 +760,8 @@ void draw_graphics_tab() {
         g_cfg.oled_mode = 0;
         g_cfg.af_mode = 0;
         g_cfg.cas_sharpness = 0.0f;
+        g_cfg.edge_aa = 0;
+        g_cfg.bloom_strength = 0.0f;
         g_cfg.shadow_2x = 0;
         g_cfg.fps_cap = 30;
         g_cfg.present_mode = 0;
@@ -764,6 +776,8 @@ void draw_graphics_tab() {
         g_cfg.oled_mode = 0;
         g_cfg.af_mode = 1;
         g_cfg.cas_sharpness = 0.25f;
+        g_cfg.edge_aa = 0;
+        g_cfg.bloom_strength = 0.0f;
         g_cfg.shadow_2x = 0;
         g_cfg.fps_cap = 60;
         g_cfg.present_mode = 0;
@@ -778,6 +792,8 @@ void draw_graphics_tab() {
         g_cfg.oled_mode = 1;
         g_cfg.af_mode = 2;
         g_cfg.cas_sharpness = 0.35f;
+        g_cfg.edge_aa = 0;
+        g_cfg.bloom_strength = 0.0f;
         g_cfg.shadow_2x = 1;
         g_cfg.fps_cap = 0;
         g_cfg.present_mode = 0;
@@ -850,6 +866,15 @@ void draw_graphics_tab() {
 
     ImGui::SetNextItemWidth(560.0f);
     if (ImGui::SliderFloat("3D Scene Sharpening (RCAS)", &g_cfg.cas_sharpness, 0.0f, 1.0f, "%.2f")) changed = true;
+
+    bool eaa = g_cfg.edge_aa != 0;
+    if (ImGui::Checkbox("Pre-UI Subpixel Edge AA (Crisp Foliage & Armor)", &eaa)) {
+        g_cfg.edge_aa = eaa ? 1 : 0;
+        changed = true;
+    }
+
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::SliderFloat("Pre-UI Emissive Bloom (Spells & Torches)", &g_cfg.bloom_strength, 0.0f, 1.0f, "%.2f")) changed = true;
 
     bool s2x = g_cfg.shadow_2x != 0;
     if (ImGui::Checkbox("2x Shadow Map Resolution (Next Launch)", &s2x)) {

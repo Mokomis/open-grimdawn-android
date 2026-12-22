@@ -901,10 +901,15 @@ static void draw_indexed_i(oa_context *c, UINT n, UINT first, INT base) {
             }
         }
         extern float ogd_cas_sharpness(void);
+        extern int ogd_edge_aa(void);
+        extern float ogd_bloom_strength(void);
         cas_sharp = ogd_cas_sharpness();
+        int edge_aa = ogd_edge_aa();
+        float bloom_str = ogd_bloom_strength();
         int need_up = (c->ps_srv[0]->tex->region_level != OA_RESOLUTION_FULL &&
                        veil_upscaler_mode(NULL) != OA_UPSCALE_NONE) ? 1 : 0;
-        int need_cas = (c->ps_srv[0]->tex->region_level == OA_RESOLUTION_FULL && cas_sharp > 0.01f) ? 2 : 0;
+        int need_cas = (c->ps_srv[0]->tex->region_level == OA_RESOLUTION_FULL &&
+                        (cas_sharp > 0.01f || edge_aa > 0 || bloom_str > 0.01f)) ? 2 : 0;
         int redir = rt0_opaque ? (need_up ? need_up : need_cas) : 0;
         if (redir) {
             oa_view *post_rtv = gd_get_post_rtv(c->rtv[0]->tex);

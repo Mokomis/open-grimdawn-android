@@ -836,8 +836,15 @@ log_active:
 
 static int oa_rcas_pre_ui_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *dst, float sharpness)
 {
+    extern int ogd_edge_aa(void);
+    extern float ogd_bloom_strength(void);
+    int edge_aa = ogd_edge_aa();
+    float bloom = ogd_bloom_strength();
+    if (bloom < 0.0f) bloom = 0.0f;
+    if (bloom > 1.0f) bloom = 1.0f;
     if (c != g_ctx || !src || !dst || !dst->is_backbuffer ||
-        !src->image || !dst->image || sharpness <= 0.01f)
+        !src->image || !dst->image ||
+        (sharpness <= 0.01f && edge_aa <= 0 && bloom <= 0.01f))
         return 0;
     if (!upscale_initialize()) return 0;
     VkPipeline rcas = upscale_fsr_rcas_pipeline(dst->vkfmt);
@@ -861,7 +868,7 @@ static int oa_rcas_pre_ui_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *dst,
         .srcOrigin = {0.0f, 0.0f},
         .srcSpan = {1.0f, 1.0f},
         .sharpness = sharpness,
-        .pad = 0.0f,
+        .pad = (edge_aa > 0 ? 10.0f : 0.0f) + bloom,
     };
     upscale_draw(cmd, rcas, uf->pre_ui_pass1_set, dst_view,
                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, dst_area, dst_rect,
@@ -872,12 +879,18 @@ static int oa_rcas_pre_ui_to_backbuffer(oa_context *c, oa_tex *src, oa_tex *dst,
     c->region_bindings_epoch = 0;
 
     static float logged_sharp = -1.0f;
+    static int logged_aa = -1;
+    static float logged_bloom = -1.0f;
     static uint32_t logged_w, logged_h;
-    if (fabsf(sharpness - logged_sharp) > 0.01f || logged_w != dst->w || logged_h != dst->h) {
+    if (fabsf(sharpness - logged_sharp) > 0.01f || edge_aa != logged_aa ||
+        fabsf(bloom - logged_bloom) > 0.01f || logged_w != dst->w || logged_h != dst->h) {
         logged_sharp = sharpness;
+        logged_aa = edge_aa;
+        logged_bloom = bloom;
         logged_w = dst->w;
         logged_h = dst->h;
-        logf_("RCAS_PRE_UI active sharpness=%.2f (%ux%u)", sharpness, dst->w, dst->h);
+        logf_("RCAS_PRE_UI active sharpness=%.2f aa=%d bloom=%.2f (%ux%u)",
+              sharpness, edge_aa, bloom, dst->w, dst->h);
     }
     return 1;
 }
