@@ -457,6 +457,43 @@ static void k_ReadFile(X86Ctx *ctx)
     RET(1);
 }
 
+static void k_WriteFile(X86Ctx *ctx)
+{
+    int idx = f_lookup(A(0));
+    uint32_t buf = A(1), n = A(2), nwritten = A(3);
+    if (idx < 0) {
+        if (nwritten) st32(nwritten, 0);
+        RET(0);
+        return;
+    }
+    if (n == 0) {
+        if (nwritten) st32(nwritten, 0);
+        RET(1);
+        return;
+    }
+    OgdFile *f = &f_slots[idx];
+    ssize_t r;
+    if (f->rbuf) {
+        pthread_mutex_lock(&f->lock);
+        f->rbuf_len = 0;
+        r = pwrite(f->fd, rt_ptr(buf), n, (off_t)f->pos);
+        if (r > 0) {
+            f->pos += (int64_t)r;
+            if (f->pos > f->file_size) f->file_size = f->pos;
+        }
+        pthread_mutex_unlock(&f->lock);
+    } else {
+        r = write(f->fd, rt_ptr(buf), n);
+    }
+    if (r < 0) {
+        if (nwritten) st32(nwritten, 0);
+        RET(0);
+        return;
+    }
+    if (nwritten) st32(nwritten, (uint32_t)r);
+    RET(1);
+}
+
 static void k_SetFilePointerEx(X86Ctx *ctx)
 {
     int idx = f_lookup(A(0));
@@ -2241,6 +2278,7 @@ static const HleDef ogd_win32_defs[] = {
     {"kernel32.dll", "MapViewOfFile", k_MapViewOfFile, 5},
     {"kernel32.dll", "OpenThread", k_OpenThread, 3},
     {"kernel32.dll", "ReadFile", k_ReadFile, 5},
+    {"kernel32.dll", "WriteFile", k_WriteFile, 5},
     {"kernel32.dll", "RemoveDirectoryA", k_RemoveDirectoryA, 1},
     {"kernel32.dll", "SetFileAttributesA", k_SetFileAttributesA, 2},
     {"kernel32.dll", "SetFilePointerEx", k_SetFilePointerEx, 5},

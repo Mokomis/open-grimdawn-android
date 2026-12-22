@@ -885,14 +885,27 @@ static void draw_indexed_i(oa_context *c, UINT n, UINT first, INT base) {
         gd_upscaled_frame != g_frame &&
         c->rtv[0] && c->rtv[0]->tex->is_backbuffer &&
         c->ps_srv[0] && c->ps_srv[0]->tex &&
+        c->ps_srv[0]->tex != c->rtv[0]->tex &&
         c->ps_srv[0]->tex->w == c->rtv[0]->tex->w &&
         c->ps_srv[0]->tex->h == c->rtv[0]->tex->h) {
+        int rt0_opaque = 1;
+        if (c->blend) {
+            const oa_blend *bl = (const oa_blend *)c->blend;
+            const uint32_t *r = bl->rt;
+            if ((r[7] & 0x7u) != 0x7u) {
+                rt0_opaque = 0;
+            } else if (r[0] && !(blend_factor(r[1]) == VK_BLEND_FACTOR_ONE &&
+                                 blend_factor(r[2]) == VK_BLEND_FACTOR_ZERO &&
+                                 blend_op(r[3]) == VK_BLEND_OP_ADD)) {
+                rt0_opaque = 0;
+            }
+        }
         extern float ogd_cas_sharpness(void);
         cas_sharp = ogd_cas_sharpness();
         int need_up = (c->ps_srv[0]->tex->region_level != OA_RESOLUTION_FULL &&
                        veil_upscaler_mode(NULL) != OA_UPSCALE_NONE) ? 1 : 0;
         int need_cas = (c->ps_srv[0]->tex->region_level == OA_RESOLUTION_FULL && cas_sharp > 0.01f) ? 2 : 0;
-        int redir = need_up ? need_up : need_cas;
+        int redir = rt0_opaque ? (need_up ? need_up : need_cas) : 0;
         if (redir) {
             oa_view *post_rtv = gd_get_post_rtv(c->rtv[0]->tex);
             if (post_rtv) {

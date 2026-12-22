@@ -32,7 +32,7 @@ int host_audio_start(uint32_t rate, void (*mix)(int16_t *out, uint32_t frames));
 #define DSBCAPS_PRIMARYBUF 0x00000001u
 #define DSBCAPS_CTRL3D     0x00000010u
 
-#define DS_MAX_BUFFERS 64
+#define DS_MAX_BUFFERS 256
 #define DS_MIX_RATE    48000u
 
 typedef struct {
@@ -560,20 +560,31 @@ static void ds_com_release(X86Ctx *ctx)
 {
     uint32_t obj = A(0);
     if (!obj) { RET(0); return; }
+    uint32_t vtbl = ld32(obj + 0);
     uint32_t cur = ld32(obj + 4);
     uint32_t rc = cur > 0 ? cur - 1u : 0;
     st32(obj + 4, rc);
-    if (rc == 0 && ld32(obj + 0) == vt_dsb8) {
-        pthread_mutex_lock(&g_ds_lock);
-        DsBuffer *b = buf_of(obj);
-        if (b) {
-            b->playing = 0;
-            b->in_use = 0;
-            free(b->host_buf);
-            b->host_buf = NULL;
-            b->guest_buf = 0;
+    if (rc == 0) {
+        uint32_t guest_buf_to_free = 0;
+        if (vtbl == vt_dsb8) {
+            pthread_mutex_lock(&g_ds_lock);
+            DsBuffer *b = buf_of(obj);
+            if (b) {
+                b->playing = 0;
+                b->in_use = 0;
+                free(b->host_buf);
+                b->host_buf = NULL;
+                guest_buf_to_free = b->guest_buf;
+                b->guest_buf = 0;
+            }
+            pthread_mutex_unlock(&g_ds_lock);
         }
-        pthread_mutex_unlock(&g_ds_lock);
+        if (guest_buf_to_free) {
+            rt_heap_free(guest_buf_to_free);
+        }
+        if (vtbl == vt_dsb8 || vtbl == vt_ds3d_buf || vtbl == vt_ds3d_listener) {
+            rt_heap_free(obj);
+        }
     }
     RET(rc);
 }
@@ -637,6 +648,17 @@ static void ds8_create_buffer(X86Ctx *ctx)
     if (!is_prim && bytes > 0) {
         b->guest_buf = rt_heap_alloc(bytes, 1);
         b->host_buf = (uint8_t *)calloc(1, bytes);
+        if (!b->guest_buf || !b->host_buf) {
+            uint32_t gfree = b->guest_buf;
+            free(b->host_buf);
+            b->host_buf = NULL;
+            b->guest_buf = 0;
+            b->in_use = 0;
+            pthread_mutex_unlock(&g_ds_lock);
+            if (gfree) rt_heap_free(gfree);
+            RET(0x8007000Eu); /* E_OUTOFMEMORY */
+            return;
+        }
     }
     pthread_mutex_unlock(&g_ds_lock);
 
@@ -655,7 +677,7 @@ static void ds8_get_caps(X86Ctx *ctx)
         st32(caps + 8, 8000u);
         st32(caps + 12, 192000u);
         st32(caps + 16, 1u);
-        st32(caps + 32, 64u);
+        st32(caps + 32, 256u);
     }
     RET(DS_OK);
 }
@@ -683,7 +705,18 @@ static void ds8_duplicate_buffer(X86Ctx *ctx)
     if (src->buf_bytes > 0) {
         dst->guest_buf = rt_heap_alloc(src->buf_bytes, 1);
         dst->host_buf = (uint8_t *)calloc(1, src->buf_bytes);
-        if (src->host_buf && dst->host_buf) {
+        if (!dst->guest_buf || !dst->host_buf) {
+            uint32_t gfree = dst->guest_buf;
+            free(dst->host_buf);
+            dst->host_buf = NULL;
+            dst->guest_buf = 0;
+            dst->in_use = 0;
+            pthread_mutex_unlock(&g_ds_lock);
+            if (gfree) rt_heap_free(gfree);
+            RET(0x8007000Eu); /* E_OUTOFMEMORY */
+            return;
+        }
+        if (src->host_buf) {
             memcpy(dst->host_buf, src->host_buf, src->buf_bytes);
             memcpy(rt_ptr(dst->guest_buf), src->host_buf, src->buf_bytes);
         }
