@@ -82,7 +82,8 @@ struct MenuSettings {
     int upscaler = 0;       /* 0=none, 1=sgsr, 2=fsr1, 3=sgsr2, 4=npu */
     int scale_3d = 0;       /* 0=100%, 1=83%, 2=67%, 3=50% */
     int dynamic_res = 0;    /* 0/1 */
-    int oled_mode = 1;      /* 0=off, 1=rich, 2=aces */
+    int oled_mode = 1;      /* 0=off, 1=rich, 2=aces, 3=gothic, 4=torchlight, 5=vibrant, 6=grimdark */
+    int colorblind_mode = 0;/* 0=off, 1=protanopia, 2=deuteranopia, 3=tritanopia */
     int fps_cap = 0;        /* 0, 30, 40, 60, 90, 120 */
     int camera_smooth = 1;  /* 0=off, 1=standard, 2=smooth */
     int present_mode = 0;   /* 0=fifo, 1=mailbox */
@@ -217,9 +218,20 @@ void load_settings_from_ini() {
             } else if (!strcasecmp(k, "dynamic_res")) {
                 cfg.dynamic_res = 0;
             } else if (!strcasecmp(k, "oled_mode")) {
-                if (!strcasecmp(v, "0") || !strcasecmp(v, "off")) cfg.oled_mode = 0;
-                else if (!strcasecmp(v, "2") || !strcasecmp(v, "aces")) cfg.oled_mode = 2;
-                else cfg.oled_mode = 1;
+                if (!strcasecmp(v, "off") || !strcasecmp(v, "none")) cfg.oled_mode = 0;
+                else if (!strcasecmp(v, "rich") || !strcasecmp(v, "oled")) cfg.oled_mode = 1;
+                else if (!strcasecmp(v, "aces") || !strcasecmp(v, "filmic")) cfg.oled_mode = 2;
+                else if (!strcasecmp(v, "gothic")) cfg.oled_mode = 3;
+                else if (!strcasecmp(v, "torchlight") || !strcasecmp(v, "warm")) cfg.oled_mode = 4;
+                else if (!strcasecmp(v, "vibrant")) cfg.oled_mode = 5;
+                else if (!strcasecmp(v, "grimdark") || !strcasecmp(v, "noir")) cfg.oled_mode = 6;
+                else cfg.oled_mode = atoi(v);
+                if (cfg.oled_mode < 0) cfg.oled_mode = 0;
+                if (cfg.oled_mode > 6) cfg.oled_mode = 6;
+            } else if (!strcasecmp(k, "colorblind_mode")) {
+                cfg.colorblind_mode = atoi(v);
+                if (cfg.colorblind_mode < 0) cfg.colorblind_mode = 0;
+                if (cfg.colorblind_mode > 3) cfg.colorblind_mode = 3;
             } else if (!strcasecmp(k, "fps_cap")) {
                 cfg.fps_cap = atoi(v);
             } else if (!strcasecmp(k, "camera_smooth")) {
@@ -320,6 +332,7 @@ void save_settings_to_ini() {
         fprintf(f, "3d_scale = 0\n");
         fprintf(f, "dynamic_res = 0\n");
         fprintf(f, "oled_mode = %d\n", g_cfg.oled_mode);
+        fprintf(f, "colorblind_mode = %d\n", g_cfg.colorblind_mode);
         fprintf(f, "fps_cap = %d\n", g_cfg.fps_cap);
         fprintf(f, "camera_smooth = %d\n", g_cfg.camera_smooth);
         fprintf(f, "present_mode = %s\n", pm_name);
@@ -807,10 +820,25 @@ void draw_graphics_tab() {
     static const char *const kOled[] = {
         "Off (Original Gamma)",
         "OLED Rich (Deband + Deep Blacks)",
-        "Filmic ACES (High Contrast)"
+        "Filmic ACES (High Contrast)",
+        "Gothic Contrast (Cool Shadows)",
+        "Warm Torchlight (Golden Fire)",
+        "Vibrant ARPG (Punchy Loot & Spells)",
+        "Grimdark Noir (Desaturated)"
     };
+    if (g_cfg.oled_mode < 0 || g_cfg.oled_mode > 6) g_cfg.oled_mode = 1;
     ImGui::SetNextItemWidth(560.0f);
-    if (ImGui::Combo("OLED Grading Mode", &g_cfg.oled_mode, kOled, 3)) changed = true;
+    if (ImGui::Combo("OLED Grading Mode", &g_cfg.oled_mode, kOled, 7)) changed = true;
+
+    static const char *const kColorblind[] = {
+        "Off",
+        "Protanopia (Red-Weak)",
+        "Deuteranopia (Green-Weak)",
+        "Tritanopia (Blue-Weak)"
+    };
+    if (g_cfg.colorblind_mode < 0 || g_cfg.colorblind_mode > 3) g_cfg.colorblind_mode = 0;
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::Combo("Colorblind Filter", &g_cfg.colorblind_mode, kColorblind, 4)) changed = true;
 
     static const char *const kAfModes[] = {
         "Game Default",

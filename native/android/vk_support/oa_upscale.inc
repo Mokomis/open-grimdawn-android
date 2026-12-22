@@ -928,9 +928,11 @@ static int oa_upscale_present(oa_chain *s, oa_frame *f, uint32_t idx,
 static int oa_oled_present(oa_chain *s, oa_frame *f, uint32_t idx, int mode)
 {
     extern int ogd_vmouse_get(float *out_x, float *out_y);
+    extern int ogd_colorblind_mode(void);
     float cx = -100.0f, cy = -100.0f;
     int vmouse_on = ogd_vmouse_get(&cx, &cy);
-    if ((mode <= 0 && !vmouse_on) || !s->present.current || !s->present.current->views)
+    int cb_mode = ogd_colorblind_mode();
+    if ((mode <= 0 && cb_mode <= 0 && !vmouse_on) || !s->present.current || !s->present.current->views)
         return 0;
     VkImageView back_view = hdr_texture_view(s->back);
     VkImageView swap_view = s->present.current->views[idx];
@@ -963,7 +965,7 @@ static int oa_oled_present(oa_chain *s, oa_frame *f, uint32_t idx, int mode)
         .srcOrigin = {vmouse_on ? cx : -100.0f, vmouse_on ? cy : -100.0f},
         .srcSpan = {1.0f, 1.0f},
         .sharpness = (float)mode,
-        .pad = 0.0f,
+        .pad = (float)cb_mode,
     };
     const VkRect2D dst_rect = {{0, 0}, s->extent};
     const VkViewport vp = {0.0f, 0.0f, (float)s->extent.width, (float)s->extent.height, 0.0f, 1.0f};
@@ -993,12 +995,17 @@ static int oa_oled_present(oa_chain *s, oa_frame *f, uint32_t idx, int mode)
     image_layout(f->cmd, swap_img, VK_IMAGE_ASPECT_COLOR_BIT,
                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 
-    static int logged_oled;
-    if (mode > 0 && logged_oled != mode) {
+    static int logged_oled = -1;
+    static int logged_cb = -1;
+    if ((mode > 0 || cb_mode > 0) && (logged_oled != mode || logged_cb != cb_mode)) {
         logged_oled = mode;
-        logf_("OLED_GRADE active mode=%s (%ux%u)",
-              mode >= 2 ? "FILMIC_ACES" : "OLED_RICH",
-              s->extent.width, s->extent.height);
+        logged_cb = cb_mode;
+        static const char *const kNames[] = {
+            "OFF", "OLED_RICH", "FILMIC_ACES", "GOTHIC", "TORCHLIGHT", "VIBRANT", "GRIMDARK"
+        };
+        const char *mname = (mode >= 0 && mode <= 6) ? kNames[mode] : "CUSTOM";
+        logf_("OLED_GRADE active mode=%s(%d) cb=%d (%ux%u)",
+              mname, mode, cb_mode, s->extent.width, s->extent.height);
     }
     return 1;
 }

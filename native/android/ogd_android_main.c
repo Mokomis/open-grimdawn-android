@@ -737,6 +737,7 @@ void oa_perf_frame(uint64_t draws, unsigned width, unsigned height)
 static atomic_int g_scaling_dirty = 0;
 static atomic_int g_safe_vulkan = 0;
 static atomic_int g_precompile_shaders = 1;
+static atomic_int g_colorblind_mode = 0;
 
 __attribute__((visibility("hidden"))) void ogd_scaling_mark_dirty(void)
 {
@@ -764,7 +765,7 @@ static void ogd_scaling_poll_all(int *out_up, int *out_scale, int *out_dyn,
         last_ns = now;
         int prev_up = c_up, prev_scale = c_scale, prev_dyn = c_dyn;
         int prev_oled = c_oled, prev_fps = c_fps_cap, prev_cs = c_cam_smooth, prev_mb = c_mailbox, prev_bc = c_sw_bc, prev_bh = c_sw_bc_half, prev_uf = c_ui_font;
-        int up = 0, scale = 0, dyn = 0, oled = 1, fps_cap = 60, cam_smooth = 1, mailbox = 0, sw_bc = 0, sw_bc_half = 0, ui_font = 0, safe_vk = 0, precompile = 1;
+        int up = 0, scale = 0, dyn = 0, oled = 1, cb_mode = 0, fps_cap = 60, cam_smooth = 1, mailbox = 0, sw_bc = 0, sw_bc_half = 0, ui_font = 0, safe_vk = 0, precompile = 1;
         const char *root = getenv("OGD_GAME_ROOT");
         char path[1024];
         if (root && *root) snprintf(path, sizeof(path), "%s/scaling.ini", root);
@@ -800,7 +801,13 @@ static void ogd_scaling_poll_all(int *out_up, int *out_scale, int *out_dyn,
                     if (!strcasecmp(v, "off") || !strcasecmp(v, "none")) oled = 0;
                     else if (!strcasecmp(v, "rich") || !strcasecmp(v, "oled")) oled = 1;
                     else if (!strcasecmp(v, "aces") || !strcasecmp(v, "filmic")) oled = 2;
+                    else if (!strcasecmp(v, "gothic")) oled = 3;
+                    else if (!strcasecmp(v, "torchlight") || !strcasecmp(v, "warm")) oled = 4;
+                    else if (!strcasecmp(v, "vibrant")) oled = 5;
+                    else if (!strcasecmp(v, "grimdark") || !strcasecmp(v, "noir")) oled = 6;
                     else oled = atoi(v);
+                } else if (!strcasecmp(k, "colorblind_mode")) {
+                    cb_mode = atoi(v);
                 } else if (!strcasecmp(k, "fps_cap")) {
                     fps_cap = atoi(v);
                 } else if (!strcasecmp(k, "camera_smooth")) {
@@ -837,7 +844,10 @@ static void ogd_scaling_poll_all(int *out_up, int *out_scale, int *out_dyn,
         if (scale < 0) scale = 0;
         if (scale > 3) scale = 3;
         if (oled < 0) oled = 0;
-        if (oled > 2) oled = 2;
+        if (oled > 6) oled = 6;
+        if (cb_mode < 0) cb_mode = 0;
+        if (cb_mode > 3) cb_mode = 3;
+        atomic_store_explicit(&g_colorblind_mode, cb_mode, memory_order_release);
         if (fps_cap < 0) fps_cap = 0;
         if (fps_cap > 240) fps_cap = 240;
         if (cam_smooth < 0) cam_smooth = 0;
@@ -882,6 +892,12 @@ __attribute__((visibility("hidden"))) int ogd_oled_mode(void)
     int oled = 1;
     ogd_scaling_poll_all(NULL, NULL, NULL, &oled, NULL, NULL, NULL, NULL, NULL, NULL);
     return oled;
+}
+
+__attribute__((visibility("hidden"))) int ogd_colorblind_mode(void)
+{
+    ogd_scaling_poll_all(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    return atomic_load_explicit(&g_colorblind_mode, memory_order_acquire);
 }
 
 __attribute__((visibility("hidden"))) int ogd_fps_cap(void)

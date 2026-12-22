@@ -533,15 +533,17 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     OaViewport viewport = oa_centered_viewport(s->extent.width, s->extent.height, s->w, s->h);
     int src_x = 0, src_w = (int)s->w, src_h = (int)s->h;
     extern int ogd_oled_mode(void);
+    extern int ogd_colorblind_mode(void);
     extern int ogd_vmouse_get(float *out_x, float *out_y);
     int upscale_mode = veil_upscaler_mode(NULL);
     int oled_mode = ogd_oled_mode();
+    int cb_mode = ogd_colorblind_mode();
     int vmouse_on = ogd_vmouse_get(NULL, NULL);
     if (upscale_mode != OA_UPSCALE_NONE &&
         (src_w != viewport.width || src_h != viewport.height) &&
         oa_upscale_present(s, f, idx, src_x, 0, src_w, src_h, viewport, upscale_mode)) {
         /* Presented via GPU upscaler pass. */
-    } else if ((oled_mode > 0 || vmouse_on) && src_x == 0 && src_w == viewport.width && src_h == viewport.height &&
+    } else if ((oled_mode > 0 || cb_mode > 0 || vmouse_on) && src_x == 0 && src_w == viewport.width && src_h == viewport.height &&
                viewport.x == 0 && viewport.y == 0 && oa_oled_present(s, f, idx, oled_mode)) {
         /* Presented via single-pass OLED debanding & grading / virtual mouse pointer directly into swapchain. */
     } else {
