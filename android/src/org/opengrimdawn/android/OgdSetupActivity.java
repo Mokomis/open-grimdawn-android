@@ -63,6 +63,8 @@ public final class OgdSetupActivity extends Activity {
     private static final int REQ_WIZARD_SAVE_RESTORE = 106;
     private static final int REQ_WIZARD_DRIVER_ZIP = 107;
     private static final int REQ_MANAGE_IMPORT_TREE = 108;
+    private static final int REQ_INSTALL_RAINBOW_ZIP = 109;
+    private static final int REQ_INSTALL_MOD_ZIP = 110;
 
     private static final String DIR_MIME = DocumentsContract.Document.MIME_TYPE_DIR;
     private static final String SAVE_REL_PATH = "Users/GrimDawn/Documents/My Games/Grim Dawn/save";
@@ -1282,6 +1284,153 @@ public final class OgdSetupActivity extends Activity {
         crlp.leftMargin = gap;
         saveRow.addView(crashBtn, crlp);
 
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Rainbow Filter & Mods", 10));
+        OgdModManager.RainbowStatus rbStatus = OgdModManager.inspectRainbow(selectedRoot);
+        LinearLayout rbRow = new LinearLayout(this);
+        rbRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rblp.topMargin = OgdDialogs.dp(this, 6);
+        stepContainer.addView(rbRow, rblp);
+
+        TextView rbLabel = new TextView(this);
+        rbLabel.setTextSize(12.5f);
+        rbLabel.setTextColor(0xffece5d3);
+        rbLabel.setBackgroundColor(0xff161e20);
+        rbLabel.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6),
+                OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
+        rbLabel.setText("Rainbow Filter: " + rbStatus.summary);
+        rbRow.addView(rbLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
+
+        Button rbInstallBtn = new Button(this);
+        rbInstallBtn.setText("Install Rainbow ZIP");
+        OgdDialogs.styleChoiceButton(rbInstallBtn, false);
+        rbInstallBtn.setEnabled(!busy);
+        rbInstallBtn.setOnClickListener(v -> openDriverPicker(REQ_INSTALL_RAINBOW_ZIP));
+        LinearLayout.LayoutParams rbilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
+        rbilp.leftMargin = gap;
+        rbRow.addView(rbInstallBtn, rbilp);
+
+        if (rbStatus.installed) {
+            Button rbToggleBtn = new Button(this);
+            rbToggleBtn.setText(rbStatus.enabled ? "Disable" : "Enable");
+            OgdDialogs.styleChoiceButton(rbToggleBtn, rbStatus.enabled);
+            rbToggleBtn.setEnabled(!busy);
+            rbToggleBtn.setOnClickListener(v -> {
+                if (busy || selectedRoot == null) return;
+                boolean next = !rbStatus.enabled;
+                boolean ok = OgdModManager.setRainbowEnabled(selectedRoot, next);
+                renderUi();
+                if (manageStatusView != null) {
+                    manageStatusView.setText(ok
+                            ? "Rainbow Filter " + (next ? "enabled." : "disabled.")
+                            : "Could not toggle Rainbow Filter.");
+                }
+            });
+            LinearLayout.LayoutParams rbtlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f);
+            rbtlp.leftMargin = gap;
+            rbRow.addView(rbToggleBtn, rbtlp);
+
+            Button rbRemoveBtn = new Button(this);
+            rbRemoveBtn.setText("Remove");
+            OgdDialogs.styleChoiceButton(rbRemoveBtn, false);
+            rbRemoveBtn.setEnabled(!busy);
+            rbRemoveBtn.setOnClickListener(v -> {
+                if (busy || selectedRoot == null) return;
+                boolean ok = OgdModManager.removeRainbow(selectedRoot);
+                renderUi();
+                if (manageStatusView != null) {
+                    manageStatusView.setText(ok ? "Rainbow Filter removed." : "Could not remove Rainbow Filter.");
+                }
+            });
+            LinearLayout.LayoutParams rbrlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f);
+            rbrlp.leftMargin = gap;
+            rbRow.addView(rbRemoveBtn, rbrlp);
+        }
+
+        LinearLayout modHeaderRow = new LinearLayout(this);
+        modHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams mhlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mhlp.topMargin = gap;
+        stepContainer.addView(modHeaderRow, mhlp);
+
+        List<OgdModManager.ModEntry> installedMods = OgdModManager.listMods(selectedRoot);
+        TextView modLabel = new TextView(this);
+        modLabel.setTextSize(12.5f);
+        modLabel.setTextColor(0xffece5d3);
+        modLabel.setBackgroundColor(0xff161e20);
+        modLabel.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6),
+                OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
+        modLabel.setText(installedMods.isEmpty()
+                ? "Custom Mods: None installed"
+                : "Custom Mods: " + installedMods.size() + " installed");
+        modHeaderRow.addView(modLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
+
+        Button modInstallBtn = new Button(this);
+        modInstallBtn.setText("Install Mod (.zip)");
+        OgdDialogs.styleChoiceButton(modInstallBtn, false);
+        modInstallBtn.setEnabled(!busy);
+        modInstallBtn.setOnClickListener(v -> openDriverPicker(REQ_INSTALL_MOD_ZIP));
+        LinearLayout.LayoutParams milp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
+        milp.leftMargin = gap;
+        modHeaderRow.addView(modInstallBtn, milp);
+
+        for (final OgdModManager.ModEntry mod : installedMods) {
+            LinearLayout mRow = new LinearLayout(this);
+            mRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ml.topMargin = OgdDialogs.dp(this, 4);
+            stepContainer.addView(mRow, ml);
+
+            TextView mName = new TextView(this);
+            mName.setTextSize(11.5f);
+            mName.setTextColor(mod.enabled ? 0xffece5d3 : 0xff9a9282);
+            mName.setText(mod.name + " (" + OgdModManager.formatSize(mod.sizeBytes) + ") ["
+                    + (mod.enabled ? "Enabled" : "Disabled") + "]");
+            mName.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 4),
+                    OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 4));
+            mRow.addView(mName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+
+            Button mToggle = new Button(this);
+            mToggle.setText(mod.enabled ? "Disable" : "Enable");
+            OgdDialogs.styleChoiceButton(mToggle, mod.enabled);
+            mToggle.setEnabled(!busy);
+            mToggle.setOnClickListener(v -> {
+                if (busy || selectedRoot == null) return;
+                boolean next = !mod.enabled;
+                boolean ok = OgdModManager.setModEnabled(selectedRoot, mod.name, next);
+                renderUi();
+                if (manageStatusView != null) {
+                    manageStatusView.setText(ok
+                            ? mod.name + " " + (next ? "enabled." : "disabled.")
+                            : "Could not toggle mod " + mod.name + ".");
+                }
+            });
+            LinearLayout.LayoutParams mtlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f);
+            mtlp.leftMargin = gap;
+            mRow.addView(mToggle, mtlp);
+
+            Button mRemove = new Button(this);
+            mRemove.setText("Remove");
+            OgdDialogs.styleChoiceButton(mRemove, false);
+            mRemove.setEnabled(!busy);
+            mRemove.setOnClickListener(v -> {
+                if (busy || selectedRoot == null) return;
+                boolean ok = OgdModManager.removeMod(selectedRoot, mod.name, mod.enabled);
+                renderUi();
+                if (manageStatusView != null) {
+                    manageStatusView.setText(ok
+                            ? "Removed mod " + mod.name + "."
+                            : "Could not remove mod " + mod.name + ".");
+                }
+            });
+            LinearLayout.LayoutParams mrlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f);
+            mrlp.leftMargin = gap;
+            mRow.addView(mRemove, mrlp);
+        }
+
         if (gpuInfo != null && !gpuInfo.isAdreno) {
             stepContainer.addView(OgdDialogs.sectionLabel(this, "GPU Compatibility (Mali / System Vulkan)", 10));
             LinearLayout maliRow = new LinearLayout(this);
@@ -1506,6 +1655,10 @@ public final class OgdSetupActivity extends Activity {
             startImportSaves(uri);
         } else if (requestCode == REQ_IMPORT_DRIVER_NOW) {
             startImportDriverNow(uri);
+        } else if (requestCode == REQ_INSTALL_RAINBOW_ZIP) {
+            startInstallRainbowZip(uri);
+        } else if (requestCode == REQ_INSTALL_MOD_ZIP) {
+            startInstallModZip(uri);
         }
     }
 
@@ -2011,6 +2164,38 @@ public final class OgdSetupActivity extends Activity {
                 finishManageTask("Imported & selected driver: " + info.displayName());
             } catch (Exception ex) {
                 finishManageTask("Driver import failed: " + ex.getMessage());
+            }
+        });
+    }
+
+    private void startInstallRainbowZip(Uri zipUri) {
+        if (selectedRoot == null) return;
+        final File root = selectedRoot;
+        busy = true;
+        renderUi();
+        if (manageStatusView != null) manageStatusView.setText("Installing Rainbow Filter (.zip)...");
+        executor.execute(() -> {
+            try {
+                String msg = OgdModManager.installRainbowZip(this, zipUri, root);
+                finishManageTask(msg);
+            } catch (Exception ex) {
+                finishManageTask("Rainbow Filter install failed: " + ex.getMessage());
+            }
+        });
+    }
+
+    private void startInstallModZip(Uri zipUri) {
+        if (selectedRoot == null) return;
+        final File root = selectedRoot;
+        busy = true;
+        renderUi();
+        if (manageStatusView != null) manageStatusView.setText("Installing mod (.zip)...");
+        executor.execute(() -> {
+            try {
+                String msg = OgdModManager.installModZip(this, zipUri, root);
+                finishManageTask(msg);
+            } catch (Exception ex) {
+                finishManageTask("Mod install failed: " + ex.getMessage());
             }
         });
     }
