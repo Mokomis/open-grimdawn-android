@@ -90,9 +90,9 @@ uint32_t host_pad_rumble(uint32_t index, uint16_t left, uint16_t right)
 /* ---- KERNEL32 gaps (files, thread helpers, strings) ---- */
 #define OGD_F_MAX 512
 #define OGD_F_HANDLE_BASE 0x70000100u
-#define OGD_MAP_MAX 256
+#define OGD_MAP_MAX 1024
 #define OGD_MAP_HANDLE_BASE 0x70001000u
-#define OGD_VIEW_MAX 256
+#define OGD_VIEW_MAX 1024
 
 typedef struct {
     int fd;
@@ -626,6 +626,7 @@ static void k_CreateFileMappingA(X86Ctx *ctx)
 
     if (hFile == 0xFFFFFFFFu) {
         if (!req_sz) {
+            rt_log("CreateFileMappingA FAILED: reason=zero_size hFile=0xffffffff");
             set_err(87);
             RET(0);
             return;
@@ -637,15 +638,19 @@ static void k_CreateFileMappingA(X86Ctx *ctx)
         pthread_mutex_lock(&f_lock);
         int fidx = f_lookup(hFile);
         if (fidx < 0 || fstat(f_slots[fidx].fd, &st) != 0) {
+            int err = errno;
             pthread_mutex_unlock(&f_lock);
+            rt_log("CreateFileMappingA FAILED: reason=bad_file hFile=%#x fidx=%d errno=%d", hFile, fidx, err);
             set_err(6);
             RET(0);
             return;
         }
         dup_fd = dup(f_slots[fidx].fd);
+        int dup_err = errno;
         writable = f_slots[fidx].writable;
         pthread_mutex_unlock(&f_lock);
         if (dup_fd < 0) {
+            rt_log("CreateFileMappingA FAILED: reason=dup_failed hFile=%#x errno=%d", hFile, dup_err);
             set_err(8);
             RET(0);
             return;
@@ -656,6 +661,8 @@ static void k_CreateFileMappingA(X86Ctx *ctx)
     uint64_t map_sz = req_sz ? req_sz : fsz;
     if (!map_sz) {
         if (dup_fd >= 0) close(dup_fd);
+        rt_log("CreateFileMappingA FAILED: reason=empty_map hFile=%#x req_sz=%llu fsz=%llu",
+               hFile, (unsigned long long)req_sz, (unsigned long long)fsz);
         set_err(1006); /* ERROR_FILE_INVALID */
         RET(0);
         return;
@@ -679,6 +686,7 @@ static void k_CreateFileMappingA(X86Ctx *ctx)
     }
     pthread_mutex_unlock(&f_lock);
     if (dup_fd >= 0) close(dup_fd);
+    rt_log("CreateFileMappingA FAILED: reason=slots_full max=%d", OGD_MAP_MAX);
     set_err(8);
     RET(0);
 }
@@ -690,44 +698,59 @@ static void k_MapViewOfFile(X86Ctx *ctx)
     uint64_t nbytes = A(4);
 
     if (hMap < OGD_MAP_HANDLE_BASE || hMap >= OGD_MAP_HANDLE_BASE + OGD_MAP_MAX) {
+        rt_log("MapViewOfFile FAILED: reason=bad_handle hMap=%#x off=%llu nbytes=%llu",
+               hMap, (unsigned long long)off, (unsigned long long)nbytes);
         set_err(6);
         RET(0);
         return;
     }
 
-    int dup_fd = -1, writable = 0;
+    int dup_fd = -1, direct_fd = -1, writable = 0;
     uint32_t protect = 0;
     uint64_t map_sz = 0, fsz = 0;
     pthread_mutex_lock(&f_lock);
     OgdMapping *m = &m_slots[hMap - OGD_MAP_HANDLE_BASE];
     if (!m->used) {
         pthread_mutex_unlock(&f_lock);
+        rt_log("MapViewOfFile FAILED: reason=unused_slot hMap=%#x off=%llu nbytes=%llu",
+               hMap, (unsigned long long)off, (unsigned long long)nbytes);
         set_err(6);
         RET(0);
         return;
     }
-    dup_fd = m->fd >= 0 ? dup(m->fd) : -1;
     writable = m->writable;
     protect = m->protect;
     map_sz = m->size;
     fsz = m->file_size;
-    int bad_dup = (m->fd >= 0 && dup_fd < 0);
-    pthread_mutex_unlock(&f_lock);
-    if (bad_dup) {
-        set_err(8);
-        RET(0);
-        return;
+    int holding_lock = 0;
+    if (m->fd >= 0) {
+        dup_fd = dup(m->fd);
+        if (dup_fd < 0) {
+            /* Fallback: hold f_lock while mapping/reading directly from m->fd (e.g. EMFILE). */
+            direct_fd = m->fd;
+            holding_lock = 1;
+        }
     }
+    if (!holding_lock) pthread_mutex_unlock(&f_lock);
 
+    int use_fd = dup_fd >= 0 ? dup_fd : direct_fd;
     if (off >= map_sz) {
+        if (holding_lock) pthread_mutex_unlock(&f_lock);
         if (dup_fd >= 0) close(dup_fd);
+        rt_log("MapViewOfFile FAILED: reason=off_eof hMap=%#x off=%llu nbytes=%llu map_sz=%llu fsz=%llu errno=0",
+               hMap, (unsigned long long)off, (unsigned long long)nbytes,
+               (unsigned long long)map_sz, (unsigned long long)fsz);
         set_err(87);
         RET(0);
         return;
     }
     if (!nbytes || nbytes > map_sz - off) nbytes = map_sz - off;
     if (!nbytes || nbytes > 0x7FFF0000ULL) {
+        if (holding_lock) pthread_mutex_unlock(&f_lock);
         if (dup_fd >= 0) close(dup_fd);
+        rt_log("MapViewOfFile FAILED: reason=bad_size hMap=%#x off=%llu nbytes=%llu map_sz=%llu fsz=%llu errno=0",
+               hMap, (unsigned long long)off, (unsigned long long)nbytes,
+               (unsigned long long)map_sz, (unsigned long long)fsz);
         set_err(8);
         RET(0);
         return;
@@ -735,7 +758,11 @@ static void k_MapViewOfFile(X86Ctx *ctx)
 
     uint32_t g = rt_vm_reserve(0, (uint32_t)nbytes);
     if (!g) {
+        if (holding_lock) pthread_mutex_unlock(&f_lock);
         if (dup_fd >= 0) close(dup_fd);
+        rt_log("MapViewOfFile FAILED: reason=vm_reserve_oom hMap=%#x off=%llu nbytes=%llu map_sz=%llu fsz=%llu errno=%d",
+               hMap, (unsigned long long)off, (unsigned long long)nbytes,
+               (unsigned long long)map_sz, (unsigned long long)fsz, errno);
         set_err(8);
         RET(0);
         return;
@@ -744,14 +771,14 @@ static void k_MapViewOfFile(X86Ctx *ctx)
     long pg = sysconf(_SC_PAGESIZE);
     uint64_t page_sz = pg > 0 ? (uint64_t)pg : 4096ULL;
     int mapped = 0;
-    if (dup_fd >= 0 && (off % page_sz) == 0 && off < fsz) {
+    if (use_fd >= 0 && (off % page_sz) == 0 && off < fsz) {
         uint64_t avail = fsz - off;
         uint64_t map_len = nbytes <= avail ? nbytes : avail;
         int prot_allows_write = (protect & 0xCCu) != 0;
         int shared = writable && (access & 2u) && !(access & 1u) && ((protect & 0x44u) != 0);
         int mprot = PROT_READ | (prot_allows_write ? PROT_WRITE : 0);
         int mflags = (shared ? MAP_SHARED : MAP_PRIVATE) | MAP_FIXED;
-        void *res = mmap(rt_ptr(g), (size_t)map_len, mprot, mflags, dup_fd, (off_t)off);
+        void *res = mmap(rt_ptr(g), (size_t)map_len, mprot, mflags, use_fd, (off_t)off);
         if (res != MAP_FAILED) {
             if (map_len < nbytes) {
                 uint64_t mapped_end = (map_len + page_sz - 1) & ~(page_sz - 1);
@@ -765,22 +792,27 @@ static void k_MapViewOfFile(X86Ctx *ctx)
     if (!mapped) {
         if (!rt_vm_commit(g, (uint32_t)nbytes)) {
             rt_vm_release(g);
+            if (holding_lock) pthread_mutex_unlock(&f_lock);
             if (dup_fd >= 0) close(dup_fd);
+            rt_log("MapViewOfFile FAILED: reason=vm_commit_oom hMap=%#x off=%llu nbytes=%llu map_sz=%llu fsz=%llu errno=%d",
+                   hMap, (unsigned long long)off, (unsigned long long)nbytes,
+                   (unsigned long long)map_sz, (unsigned long long)fsz, errno);
             set_err(8);
             RET(0);
             return;
         }
-        if (dup_fd >= 0 && off < fsz) {
+        if (use_fd >= 0 && off < fsz) {
             uint64_t to_read = nbytes <= (fsz - off) ? nbytes : (fsz - off);
             uint64_t done = 0;
             uint8_t *dst = (uint8_t *)rt_ptr(g);
             while (done < to_read) {
-                ssize_t r = pread(dup_fd, dst + done, (size_t)(to_read - done), (off_t)(off + done));
+                ssize_t r = pread(use_fd, dst + done, (size_t)(to_read - done), (off_t)(off + done));
                 if (r <= 0) break;
                 done += (uint64_t)r;
             }
         }
     }
+    if (holding_lock) pthread_mutex_unlock(&f_lock);
     if (dup_fd >= 0) close(dup_fd);
 
     uint32_t rsize = rt_vm_region_size(g, NULL, NULL);
@@ -801,20 +833,24 @@ static void k_MapViewOfFile(X86Ctx *ctx)
 static void k_UnmapViewOfFile(X86Ctx *ctx)
 {
     uint32_t base = A(0);
+    uint32_t region_base = base;
     uint32_t rsize = 0;
     pthread_mutex_lock(&f_lock);
     for (int i = 0; i < OGD_VIEW_MAX; i++) {
-        if (v_slots[i].used && v_slots[i].base == base) {
+        if (v_slots[i].used && base >= v_slots[i].base && base < v_slots[i].base + v_slots[i].size) {
+            region_base = v_slots[i].base;
             rsize = v_slots[i].size;
             v_slots[i].used = 0;
             break;
         }
     }
     pthread_mutex_unlock(&f_lock);
-    if (!rsize) rsize = rt_vm_region_size(base, NULL, NULL);
-    if (rsize) {
-        mmap(rt_ptr(base), rsize, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
-        rt_vm_release(base);
+    if (!rsize) {
+        rsize = rt_vm_region_size(base, &region_base, NULL);
+    }
+    if (rsize && region_base) {
+        mmap(rt_ptr(region_base), rsize, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+        rt_vm_release(region_base);
     }
     RET(1);
 }

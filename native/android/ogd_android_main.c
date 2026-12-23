@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
@@ -2542,6 +2543,16 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
 
 void android_main(struct android_app *app)
 {
+    {
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < rl.rlim_max) {
+            rlim_t target = rl.rlim_max < (rlim_t)16384 ? rl.rlim_max : (rlim_t)16384;
+            if (target > rl.rlim_cur) {
+                rl.rlim_cur = target;
+                setrlimit(RLIMIT_NOFILE, &rl);
+            }
+        }
+    }
     g_app = app;
     g_ogd_activity = app->activity;
     char resolved_root[1024];
