@@ -58,6 +58,9 @@ int   ogd_rumble_get_strength(void) __attribute__((weak));
 void  ogd_rumble_set_strength(int s) __attribute__((weak));
 void  ogd_rumble_test(void) __attribute__((weak));
 void  ogd_request_text_input(void) __attribute__((weak));
+void  ogd_get_system_telemetry(int *out_bat_pct, float *out_bat_temp_c,
+                               int *out_app_ram_mb, int *out_avail_ram_mb,
+                               float *out_cpu_pct) __attribute__((weak));
 }
 
 namespace {
@@ -105,7 +108,7 @@ struct MenuSettings {
     int safe_vulkan = 0;    /* 0=auto-tuned, 1=conservative Vulkan fallbacks */
     int rumble_mode = 2;    /* 0=off, 1=hits only, 2=combat & actions */
     int rumble_strength = 1; /* 0=low, 1=medium, 2=high */
-    int show_fps = 0;        /* 0/1 */
+    int show_fps = 0;        /* 0=off, 1=fps only, 2=full telemetry */
     int hide_corner_pills = 0; /* 0/1 */
     int always_show_cursor = 0; /* 0/1 */
     int touch_controls = 0;     /* 0=off, 1=auto, 2=always on */
@@ -289,7 +292,9 @@ void load_settings_from_ini() {
                 if (cfg.rumble_strength < 0) cfg.rumble_strength = 0;
                 if (cfg.rumble_strength > 2) cfg.rumble_strength = 2;
             } else if (!strcasecmp(k, "show_fps")) {
-                cfg.show_fps = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
+                if (!strcasecmp(v, "2") || !strcasecmp(v, "full")) cfg.show_fps = 2;
+                else if (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) cfg.show_fps = 1;
+                else cfg.show_fps = 0;
             } else if (!strcasecmp(k, "hide_corner_pills")) {
                 cfg.hide_corner_pills = (!strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "on")) ? 1 : 0;
             } else if (!strcasecmp(k, "always_show_cursor")) {
@@ -361,7 +366,7 @@ void save_settings_to_ini() {
         fprintf(f, "safe_vulkan = %d\n", g_cfg.safe_vulkan ? 1 : 0);
         fprintf(f, "rumble_mode = %d\n", g_cfg.rumble_mode);
         fprintf(f, "rumble_strength = %d\n", g_cfg.rumble_strength);
-        fprintf(f, "show_fps = %d\n", g_cfg.show_fps ? 1 : 0);
+        fprintf(f, "show_fps = %d\n", g_cfg.show_fps);
         fprintf(f, "hide_corner_pills = %d\n", g_cfg.hide_corner_pills ? 1 : 0);
         fprintf(f, "always_show_cursor = %d\n", g_cfg.always_show_cursor ? 1 : 0);
         fprintf(f, "touch_controls = %d\n", g_cfg.touch_controls);
@@ -648,11 +653,36 @@ void draw_touch_controls() {
 }
 
 void draw_fps_pill() {
-    char label[32];
-    snprintf(label, sizeof(label), "%.1f FPS", g_stats.fps);
+    char label[128];
+    if (g_cfg.show_fps >= 2) {
+        float ft_ms = (g_stats.fps > 0.1f) ? (1000.0f / g_stats.fps) : 0.0f;
+        int bat_pct = -1, app_ram = 0, avail_ram = 0;
+        float bat_temp = -1.0f, cpu_pct = 0.0f;
+        if (ogd_get_system_telemetry) {
+            ogd_get_system_telemetry(&bat_pct, &bat_temp, &app_ram, &avail_ram, &cpu_pct);
+        }
+        if (bat_pct >= 0 && bat_temp > 0.0f) {
+            snprintf(label, sizeof(label),
+                     "%.1f FPS | %.1f ms | %d%% %.1fC | RAM %dMB | CPU %.0f%%",
+                     g_stats.fps, ft_ms, bat_pct, bat_temp, app_ram, cpu_pct);
+        } else if (bat_pct >= 0) {
+            snprintf(label, sizeof(label),
+                     "%.1f FPS | %.1f ms | %d%% | RAM %dMB | CPU %.0f%%",
+                     g_stats.fps, ft_ms, bat_pct, app_ram, cpu_pct);
+        } else {
+            snprintf(label, sizeof(label),
+                     "%.1f FPS | %.1f ms | RAM %dMB | CPU %.0f%%",
+                     g_stats.fps, ft_ms, app_ram, cpu_pct);
+        }
+    } else {
+        snprintf(label, sizeof(label), "%.1f FPS", g_stats.fps);
+    }
     float w = ImGui::CalcTextSize(label).x + 28.0f;
     if (w < 118.0f) w = 118.0f;
     float x = g_cfg.hide_corner_pills ? kPillX : (kPillX + kPillW + 12.0f);
+    if (x + w > (float)g_fb_w - 16.0f) {
+        w = (float)g_fb_w - x - 16.0f;
+    }
 
     ImGui::SetNextWindowPos(ImVec2(x, kPillY), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(w, kPillH), ImGuiCond_Always);
@@ -918,9 +948,14 @@ void draw_graphics_tab() {
     ImGui::PopStyleColor();
 
     ImGui::Separator();
-    bool show_fps = g_cfg.show_fps != 0;
-    if (ImGui::Checkbox("Show On-Screen FPS Counter", &show_fps)) {
-        g_cfg.show_fps = show_fps ? 1 : 0;
+    static const char *const kPerfModes[] = {
+        "Off",
+        "FPS Only",
+        "Full Telemetry (FPS, ms, Bat, Temp, RAM, CPU)"
+    };
+    if (g_cfg.show_fps < 0 || g_cfg.show_fps > 2) g_cfg.show_fps = 0;
+    ImGui::SetNextItemWidth(560.0f);
+    if (ImGui::Combo("Performance Overlay", &g_cfg.show_fps, kPerfModes, 3)) {
         changed = true;
     }
     bool hide_pills = g_cfg.hide_corner_pills != 0;

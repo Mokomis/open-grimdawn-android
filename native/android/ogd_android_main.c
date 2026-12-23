@@ -1687,6 +1687,95 @@ void ogd_request_text_input(void)
     atomic_store_explicit(&g_text_prompt_request, 1, memory_order_release);
 }
 
+__attribute__((visibility("hidden"))) void ogd_get_system_telemetry(
+    int *out_bat_pct, float *out_bat_temp_c,
+    int *out_app_ram_mb, int *out_avail_ram_mb, float *out_cpu_pct)
+{
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static int s_bat_pct = -1;
+    static float s_bat_temp_c = -1.0f;
+    static int s_app_ram_mb = 0;
+    static int s_avail_ram_mb = 0;
+    static float s_cpu_pct = 0.0f;
+    static uint64_t s_last_ms = 0;
+    static unsigned long s_prev_ticks = 0;
+    static uint64_t s_prev_wall_ms = 0;
+
+    uint64_t now = ogd_now_ms();
+    pthread_mutex_lock(&mu);
+    if (s_last_ms == 0 || (now >= s_last_ms && now - s_last_ms >= 1000ull)) {
+        s_last_ms = now;
+        /* Battery % and temperature via Android sticky broadcast */
+        char bat_buf[64] = "";
+        ogd_android_call_string_method("getBatteryTelemetry", bat_buf, sizeof(bat_buf));
+        int bp = -1, bt = -1;
+        if (sscanf(bat_buf, "%d:%d", &bp, &bt) == 2) {
+            s_bat_pct = bp;
+            s_bat_temp_c = (bt > 0) ? ((float)bt * 0.1f) : -1.0f;
+        }
+        /* App RSS RAM via /proc/self/statm */
+        FILE *fm = fopen("/proc/self/statm", "r");
+        if (fm) {
+            unsigned long vsize = 0, rss = 0;
+            if (fscanf(fm, "%lu %lu", &vsize, &rss) == 2) {
+                long pg = sysconf(_SC_PAGESIZE);
+                if (pg > 0) s_app_ram_mb = (int)(((uint64_t)rss * (uint64_t)pg) >> 20);
+            }
+            fclose(fm);
+        }
+        /* System available RAM via /proc/meminfo */
+        FILE *fmi = fopen("/proc/meminfo", "r");
+        if (fmi) {
+            char line[128];
+            while (fgets(line, sizeof(line), fmi)) {
+                unsigned long kb = 0;
+                if (sscanf(line, "MemAvailable: %lu kB", &kb) == 1) {
+                    s_avail_ram_mb = (int)(kb >> 10);
+                    break;
+                }
+            }
+            fclose(fmi);
+        }
+        /* Process CPU % via /proc/self/stat */
+        FILE *fs = fopen("/proc/self/stat", "r");
+        if (fs) {
+            char buf[512];
+            size_t n = fread(buf, 1, sizeof(buf) - 1, fs);
+            fclose(fs);
+            buf[n] = '\0';
+            char *rp = strrchr(buf, ')');
+            if (rp) {
+                unsigned long utime = 0, stime = 0;
+                /* Fields after ") ": state(3), ppid(4), pgrp(5), session(6), tty(7), tpgid(8), flags(9),
+                   minflt(10), cminflt(11), majflt(12), cmajflt(13), utime(14), stime(15) */
+                if (sscanf(rp + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &utime, &stime) == 2) {
+                    unsigned long tot = utime + stime;
+                    if (s_prev_wall_ms > 0 && now > s_prev_wall_ms && tot >= s_prev_ticks) {
+                        long hz = sysconf(_SC_CLK_TCK);
+                        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+                        if (hz > 0 && ncpu > 0) {
+                            double dt_s = (double)(now - s_prev_wall_ms) * 0.001;
+                            double cpu_s = (double)(tot - s_prev_ticks) / (double)hz;
+                            float pct = (float)(100.0 * cpu_s / (dt_s * (double)ncpu));
+                            if (pct < 0.0f) pct = 0.0f;
+                            if (pct > 100.0f) pct = 100.0f;
+                            s_cpu_pct = pct;
+                        }
+                    }
+                    s_prev_ticks = tot;
+                    s_prev_wall_ms = now;
+                }
+            }
+        }
+    }
+    if (out_bat_pct) *out_bat_pct = s_bat_pct;
+    if (out_bat_temp_c) *out_bat_temp_c = s_bat_temp_c;
+    if (out_app_ram_mb) *out_app_ram_mb = s_app_ram_mb;
+    if (out_avail_ram_mb) *out_avail_ram_mb = s_avail_ram_mb;
+    if (out_cpu_pct) *out_cpu_pct = s_cpu_pct;
+    pthread_mutex_unlock(&mu);
+}
+
 __attribute__((visibility("hidden"))) int ogd_get_buf_width(void)
 {
     return atomic_load_explicit(&g_buf_width, memory_order_relaxed);

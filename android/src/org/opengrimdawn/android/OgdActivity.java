@@ -3,7 +3,9 @@ package org.opengrimdawn.android;
 import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.ColorStateList;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CombinedVibration;
@@ -244,6 +246,20 @@ public class OgdActivity extends NativeActivity {
         String s = pendingTextInput;
         pendingTextInput = null;
         return s != null ? s : "";
+    }
+
+    public String getBatteryTelemetry() {
+        try {
+            Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bat == null) return "-1:-1";
+            int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            int pct = (level >= 0 && scale > 0) ? (level * 100 / scale) : -1;
+            int tempTenths = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+            return pct + ":" + tempTenths;
+        } catch (Throwable t) {
+            return "-1:-1";
+        }
     }
 
     @SuppressWarnings("deprecation")
