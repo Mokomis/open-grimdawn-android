@@ -613,6 +613,41 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     si.signalSemaphoreCount = acquired.valid?1:0;
     si.pSignalSemaphores = acquired.valid?&s->present.current->finished[idx]:NULL;
     LARGE_INTEGER qs0 = {0}, qs1 = {0}, qp0 = {0}, qp1 = {0};
+    if (acquired.valid) {
+        extern int ogd_fps_cap(void);
+        int cap = ogd_fps_cap();
+        static int64_t next_ns = 0;
+        static int prev_cap = 0;
+        if (cap != prev_cap) {
+            next_ns = 0;
+            prev_cap = cap;
+        }
+        if (cap > 0) {
+            const int64_t step_ns = INT64_C(1000000000) / (int64_t)cap;
+            struct timespec ts_now;
+            clock_gettime(CLOCK_MONOTONIC, &ts_now);
+            int64_t now_ns = (int64_t)ts_now.tv_sec * INT64_C(1000000000) + ts_now.tv_nsec;
+            if (!next_ns || now_ns >= next_ns) {
+                next_ns = now_ns + step_ns;
+            } else {
+                int64_t rem = next_ns - now_ns;
+                if (rem > INT64_C(1500000)) {
+                    int64_t slp = rem - INT64_C(800000);
+                    struct timespec req = { (time_t)(slp / INT64_C(1000000000)),
+                                            (long)(slp % INT64_C(1000000000)) };
+                    nanosleep(&req, NULL);
+                }
+                int64_t t;
+                for (;;) {
+                    clock_gettime(CLOCK_MONOTONIC, &ts_now);
+                    t = (int64_t)ts_now.tv_sec * INT64_C(1000000000) + ts_now.tv_nsec;
+                    if (t >= next_ns) break;
+                    if (next_ns - t > INT64_C(200000)) sched_yield();
+                }
+                next_ns = (t - next_ns > step_ns / 4) ? (t + step_ns) : (next_ns + step_ns);
+            }
+        }
+    }
     QueryPerformanceCounter(&q1);
     EnterCriticalSection(&g_lock);
     QueryPerformanceCounter(&qs0);
@@ -802,41 +837,6 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     oa_perf_frame((uint64_t)g_n_draw, oa_resolution_dimension(s->w, render_region_level),
                   oa_resolution_dimension(s->h, render_region_level));
     update_render_resolution(s, q2.QuadPart, presented);
-    {
-        extern int ogd_fps_cap(void);
-        int cap = ogd_fps_cap();
-        static int64_t next_ns = 0;
-        static int prev_cap = 0;
-        if (cap != prev_cap) {
-            next_ns = 0;
-            prev_cap = cap;
-        }
-        if (cap > 0) {
-            const int64_t step_ns = INT64_C(1000000000) / (int64_t)cap;
-            struct timespec ts_now;
-            clock_gettime(CLOCK_MONOTONIC, &ts_now);
-            int64_t now_ns = (int64_t)ts_now.tv_sec * INT64_C(1000000000) + ts_now.tv_nsec;
-            if (!next_ns || now_ns >= next_ns) {
-                next_ns = now_ns + step_ns;
-            } else {
-                int64_t rem = next_ns - now_ns;
-                if (rem > INT64_C(1500000)) {
-                    int64_t slp = rem - INT64_C(800000);
-                    struct timespec req = { (time_t)(slp / INT64_C(1000000000)),
-                                            (long)(slp % INT64_C(1000000000)) };
-                    nanosleep(&req, NULL);
-                }
-                int64_t t;
-                for (;;) {
-                    clock_gettime(CLOCK_MONOTONIC, &ts_now);
-                    t = (int64_t)ts_now.tv_sec * INT64_C(1000000000) + ts_now.tv_nsec;
-                    if (t >= next_ns) break;
-                    if (next_ns - t > INT64_C(200000)) sched_yield();
-                }
-                next_ns = (t - next_ns > step_ns / 4) ? (t + step_ns) : (next_ns + step_ns);
-            }
-        }
-    }
     QueryPerformanceCounter(&hitch_prev_ret);
     return S_OK_;
 }
