@@ -94,7 +94,11 @@ Any expansions or DLCs you own can be imported inside your main PC folder, from 
 
 - **Mods That Work (`mods/<modname>/` & `settings/text_en/`):**
   - Standard Grim Dawn mods built strictly out of game data — `.arz` databases, `.arc` asset archives, custom maps, textures, audio, text overrides, and **Lua 5.1** scripts (launched via **Custom Game**), provided the mod supports Grim Dawn `v1.3.1.2`.
-  - Examples of supported mod types: total conversions & mastery packs (**Reign of Terror**, **Dawn of Masteries**, **Grimarillion**), balance/drop mods (**Smash N Grab**), text/UI color overrides (**Rainbow Filter** via `settings/text_en/`), custom campaigns, and community translations.
+  - Examples of supported mod types: total conversions & mastery packs (**Reign of Terror**, **Dawn of Masteries**, **Grimarillion**), balance/drop mods (**Smash N Grab**), text/UI color overrides (**Rainbow Filter** via `settings/text_*/`), custom campaigns, and community translations.
+- **Built-in `.zip` Installer (`Manage Install → Rainbow Filter & Mods`):**
+  - Open Grim Dawn does **not** bundle copyrighted Grim Dawn localization files or third-party mods inside the APK. Instead, download the community **Rainbow Filter `.zip`** (matching your game version/language) or any compatible custom mod `.zip` and import it directly from **Manage Install** with one tap.
+  - **Rainbow Filter (`Install Rainbow ZIP`):** Auto-detects `settings/text_*/` or flat `tags_*.txt` archives, extracts safely with zip-slip checks, and adds **Enable / Disable / Remove** toggles without re-importing. Works across languages and palettes.
+  - **Custom Mods (`Install Mod (.zip)`):** Auto-detects `mods/<ModName>/` or `<ModName>/{database,resources}/` archives, lists installed mods with size and status, and provides **Enable / Disable / Remove** toggles while protecting official DLC folders (`survivalmode`, `gdx1`–`gdx3`).
 - **Mods & External Tools That Will NOT Work on Android:**
   - Any Windows `.exe` launcher, `.dll` injector, x86/x64 runtime memory patcher, or DirectX overlay hook — Open Grim Dawn runs as a statically translated native ARM64 Android app, not a Windows x86/x64 process.
   - Incompatible tools: **Grim Internals**, **DPYes**, **Grim Dawn Item Assistant (GDIA)** live background sync, **ReShade / SpecialK / GrimCam**, and live Windows memory trainers.
@@ -131,7 +135,7 @@ The menu works seamlessly with **controller navigation (Left Stick / D-Pad / `A`
 
 | Tab | What's Inside |
 |---|---|
-| **Graphics** | **Quick Performance Presets** (`Low (Budget)`, `Medium (Balanced)`, `High (Odin 3 / Flagship)`), **UI Font** selector, **Upscaler**, **OLED Grading Mode**, **Anisotropic Filtering** (`8x`/`16x Forced`), **3D Scene Sharpening (RCAS)**, **2x High-Res Shadows**, **FPS Cap**, **Swapchain Present Mode**, and **Mali Software BC / Half-Res Texture** toggles |
+| **Graphics** | **Quick Performance Presets** (`Low (Budget)`, `Medium (Balanced)`, `High (Odin 3 / Flagship)`), **UI Font** selector, **Upscaler**, **OLED Grading Mode** (7 presets), **Colorblind Filter** (`Protanopia`/`Deuteranopia`/`Tritanopia`), **Anisotropic Filtering** (`8x`/`16x Forced`), **3D Scene Sharpening (RCAS)**, **Pre-UI Subpixel Edge AA**, **Pre-UI Emissive Bloom**, **2x High-Res Shadows**, **FPS Cap**, **Swapchain Present Mode**, and **Mali Software BC / Half-Res Texture** toggles |
 | **Camera & Input** | **Camera & Dash Smoothing** (`Off`, `Standard`, `Extra Smooth`), **Virtual Mouse Mode (`R3`)** toggle, **Controller Rumble / Haptics** (`Off`, `Hits Only`, `Combat & Actions`, `Low`/`Medium`/`High` strength, `Test Rumble`), and **Controller Shortcuts** reference |
 | **Audio** | **Sound Profile** presets (`Original`, `Handheld`, `Headphones`, `Night`), plus real-time sliders for **Dialogue Boost** (`1.0×` – `3.0×`), **Ambient Ducking Floor** (`15%` – `100%`), and **3D Distance Rolloff** (`0.5×` – `2.5×`) |
 | **Driver** | Active Vulkan driver info (**System Default** vs custom **AdrenoTools / Turnip** driver), one-tap **Download Latest Turnip**, **Import `.zip`**, **Apply & Restart**, and **Shader Cache & Precompilation** controls |
@@ -156,7 +160,9 @@ Because Grim Dawn's legacy Direct3D 11 engine is often **CPU / draw-call bound**
 
 ### Companion Graphics Toggles
 - **3D Render Scale:** Currently locked at **`100% Native`** for visual stability across custom drivers and post-processing passes.
-- **OLED Grading Mode (`Off`, `OLED Rich`, `Filmic ACES`):** Eliminates dark-zone banding and deepens blacks for OLED displays like the Odin 3 Portal.
+- **OLED Grading Mode (7 presets):** `Off`, `OLED Rich`, `Filmic ACES`, `Gothic Contrast` (cool shadows), `Warm Torchlight` (golden fire/amber highlights), `Vibrant ARPG` (punchy loot & spells), and `Grimdark Noir` (desaturated bleach-bypass). Eliminates dark-zone banding and deepens blacks for OLED displays like the Odin 3 Portal.
+- **Colorblind Filter (`Off`, `Protanopia`, `Deuteranopia`, `Tritanopia`):** Linear-light LMS Daltonization to make loot rarity colors and enemy AoEs easier to distinguish.
+- **Pre-UI Subpixel Edge AA & Emissive Bloom (Opt-In, Default Off):** Optional edge-aware anti-aliasing for foliage/armor and a soft thresholded glow for spells, shrines, and torches — both run *before* UI compositing so HUD text stays razor sharp, with zero extra cost when disabled.
 - **Anisotropic Filtering (`Game Default`, `8x Forced`, `16x Forced`) & RCAS Sharpening:** Crisp ground and foliage detail on native 1080p OLED panels.
 - **2x High-Res Shadows:** Doubles shadow map resolution cleanly on capable GPUs.
 - **Swapchain Present Mode:**
