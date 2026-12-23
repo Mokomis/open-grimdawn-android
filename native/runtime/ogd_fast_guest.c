@@ -537,3 +537,29 @@ void ogd_smooth_camera_target(uint32_t cam_ptr, uint32_t new_wv_ptr)
     stf(cam_ptr + 0x114u, oy);
     stf(cam_ptr + 0x118u, oz);
 }
+
+/* GOG EditBox focus/click hooks (mirrors Steam f_004C8EF0 / f_004C9A80 in ogd_steam_api.c). */
+extern void ogd_notify_editbox_focused(uint32_t ptr);
+extern void ogd_notify_editbox_clicked(uint32_t ptr);
+extern void __real_f_004C5CE0(X86Ctx *ctx);
+extern void __real_f_004C6870(X86Ctx *ctx);
+
+void __wrap_f_004C5CE0(X86Ctx *ctx)
+{
+    uint32_t self = ctx->ecx;
+    uint32_t ev = lds32(ctx->esp + 4u);
+    int is_lbutton = (ev >= 0x10000u && ev < 0xE0000000u && ld32(ev) == 1u);
+    __real_f_004C5CE0(ctx);
+    if (is_lbutton && self >= 0x10000u && self < 0xE0000000u && ld8(self + 0x1E8u)) {
+        ogd_notify_editbox_clicked(self);
+    }
+}
+
+void __wrap_f_004C6870(X86Ctx *ctx)
+{
+    uint32_t self = ctx->ecx;
+    if (self >= 0x10000u && self < 0xE0000000u && ld8(self + 0x1E8u)) {
+        ogd_notify_editbox_focused(self);
+    }
+    __real_f_004C6870(ctx);
+}

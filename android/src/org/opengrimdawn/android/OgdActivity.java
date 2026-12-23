@@ -207,6 +207,17 @@ public class OgdActivity extends NativeActivity {
                     commit.run();
                     return true;
                 }
+                if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+                    if (event.getAction() == KeyEvent.ACTION_UP) {
+                        prompt.dismiss();
+                    }
+                    return true;
+                }
+                if (KeyEvent.isGamepadButton(keyCode) || keyCode == KeyEvent.KEYCODE_DPAD_UP
+                        || keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                        || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    return true;
+                }
                 return false;
             });
             prompt.setOnDismissListener(d -> {
@@ -222,7 +233,9 @@ public class OgdActivity extends NativeActivity {
             field.post(() -> {
                 field.requestFocus();
                 InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                if (imm != null) imm.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT);
+                if (imm != null && !imm.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)) {
+                    imm.showSoftInput(field, InputMethodManager.SHOW_FORCED);
+                }
             });
         });
     }

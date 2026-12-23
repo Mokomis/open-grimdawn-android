@@ -1661,6 +1661,7 @@ static _Atomic uint32_t g_editbox_active_ptr = 0;
 static _Atomic uint64_t g_editbox_active_ms = 0;
 static _Atomic uint32_t g_editbox_click_seq = 0;
 static int g_text_prompt_open = 0;
+static atomic_int g_text_prompt_request = 0;
 static char g_inject_text[256];
 static int g_inject_len = 0, g_inject_pos = 0, g_inject_phase = 0;
 static uint32_t g_inject_cur_vk = 0, g_inject_cur_scan = 0;
@@ -1679,6 +1680,11 @@ void ogd_notify_editbox_clicked(uint32_t ptr)
 {
     ogd_notify_editbox_focused(ptr);
     atomic_fetch_add_explicit(&g_editbox_click_seq, 1u, memory_order_release);
+}
+
+void ogd_request_text_input(void)
+{
+    atomic_store_explicit(&g_text_prompt_request, 1, memory_order_release);
 }
 
 __attribute__((visibility("hidden"))) int ogd_get_buf_width(void)
@@ -2175,6 +2181,9 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
                 ogd_imgui_on_axis(lx, ly, hx, hy);
                 return 1;
             }
+            if (g_text_prompt_open) {
+                return 1;
+            }
 
             float slx = 0.0f, sly = 0.0f;
             shape_stick_radial(lx, ly, 0.10f, &slx, &sly);
@@ -2362,6 +2371,10 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
         int down = (action == AKEY_EVENT_ACTION_DOWN);
         int up = (action == AKEY_EVENT_ACTION_UP);
         if (!down && !up) return 0;
+
+        if (g_text_prompt_open) {
+            return 1;
+        }
 
         {
             static int s_l3_held = 0;
@@ -2737,8 +2750,14 @@ void android_main(struct android_app *app)
                     }
                 }
             }
+            int req_open = atomic_exchange_explicit(&g_text_prompt_request, 0, memory_order_acq_rel);
             if (!focused && !g_text_prompt_open) {
                 last_prompted_ptr = 0;
+            }
+            if (req_open && !g_text_prompt_open && !ogd_imgui_is_open()) {
+                g_text_prompt_open = 1;
+                rt_log("OGD_TEXT_INPUT: open (manual/steam request)");
+                ogd_android_call_void_method("openTextInput");
             } else if (focused && !g_text_prompt_open && !ogd_imgui_is_open() &&
                        (active_ptr != last_prompted_ptr || click_seq != last_click_seq)) {
                 last_prompted_ptr = active_ptr;

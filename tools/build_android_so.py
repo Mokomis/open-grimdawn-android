@@ -319,7 +319,8 @@ def main() -> None:
         "-Wl,-u,ANativeActivity_onCreate",
     ]
     if not is_steam:
-        link_cmd.extend(["-Wl,--wrap=f_1021E5D0", "-Wl,--wrap=f_10164840", "-Wl,--wrap=f_1004DA80",
+        link_cmd.extend(["-Wl,--wrap=f_004C5CE0", "-Wl,--wrap=f_004C6870",
+                         "-Wl,--wrap=f_1021E5D0", "-Wl,--wrap=f_10164840", "-Wl,--wrap=f_1004DA80",
                          "-Wl,--wrap=f_100D1D60", "-Wl,--wrap=f_100D3F50", "-Wl,--wrap=f_100D4660",
                          "-Wl,--wrap=f_100D4A20", "-Wl,--wrap=f_100D4AF0", "-Wl,--wrap=f_100B5B90",
                          "-Wl,--wrap=f_10112D50", "-Wl,--wrap=f_10220D00", "-Wl,--wrap=f_10220DC0"])

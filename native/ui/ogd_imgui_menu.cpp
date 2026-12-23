@@ -57,6 +57,7 @@ void  ogd_rumble_set_mode(int m) __attribute__((weak));
 int   ogd_rumble_get_strength(void) __attribute__((weak));
 void  ogd_rumble_set_strength(int s) __attribute__((weak));
 void  ogd_rumble_test(void) __attribute__((weak));
+void  ogd_request_text_input(void) __attribute__((weak));
 }
 
 namespace {
@@ -1004,6 +1005,11 @@ void draw_camera_input_tab() {
         if (ogd_rumble_test) ogd_rumble_test();
     }
     if (rumble_changed) save_settings_to_ini();
+
+    if (ImGui::Button("Type Text (Open Android Keyboard)", ImVec2(420.0f, 38.0f))) {
+        g_open = false;
+        if (ogd_request_text_input) ogd_request_text_input();
+    }
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Controller Shortcuts");

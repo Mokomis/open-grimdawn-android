@@ -34,6 +34,15 @@ static void steam_ret1(X86Ctx *ctx) { (void)ctx; RET(1); }
 static void steam_ret64_0(X86Ctx *ctx) { (void)ctx; RET64(0); }
 static void steam_get_appid(X86Ctx *ctx) { (void)ctx; RET(219990u); }
 
+extern void ogd_request_text_input(void);
+
+static void steam_show_gamepad_text_input(X86Ctx *ctx)
+{
+    (void)ctx;
+    ogd_request_text_input();
+    RET(1);
+}
+
 static void steam_utils_api_completed(X86Ctx *ctx)
 {
     if (A(2)) st8(A(2), 0);
@@ -235,7 +244,7 @@ static void init_steam_ifaces(void)
     static const HleDef utils_defs[] = {
         {"steam_api.dll", "__su_6",  steam_utils_api_completed, 3}, /* IsAPICallCompleted */
         {"steam_api.dll", "__su_9",  steam_get_appid,           0}, /* GetAppID() */
-        {"steam_api.dll", "__su_27", steam_ret0,                2}, /* ShowGamepadTextInput / SetOverlay */
+        {"steam_api.dll", "__su_27", steam_show_gamepad_text_input, 2}, /* ShowGamepadTextInput */
     };
     steam_iface_utils = make_steam_vtbl("__su_", 64, utils_defs, sizeof(utils_defs) / sizeof(*utils_defs));
 
