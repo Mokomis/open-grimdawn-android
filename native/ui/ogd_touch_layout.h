@@ -22,7 +22,9 @@ enum {
     OGD_TB_DRIGHT,
     OGD_TB_BACK,
     OGD_TB_START,
-    OGD_TB_COUNT = 14
+    OGD_TB_L3,
+    OGD_TB_R3,
+    OGD_TB_COUNT = 16
 };
 
 typedef struct {
@@ -103,6 +105,10 @@ static inline void ogd_touch_compute_layout(float w, float h, float scale, OgdTo
     float mr = 0.032f * u;
     ogd_touch_set_btn(&out->btns[OGD_TB_BACK],  0.43f * w, 0.91f * h, mr, 0x0020u, 0, 0, "INV");
     ogd_touch_set_btn(&out->btns[OGD_TB_START], 0.57f * w, 0.91f * h, mr, 0x0010u, 0, 0, "MENU");
+
+    float l3r = sr * 0.88f;
+    ogd_touch_set_btn(&out->btns[OGD_TB_L3], 0.08f * w, 0.30f * h, l3r, 0x0040u, 0, 0, "L3");
+    ogd_touch_set_btn(&out->btns[OGD_TB_R3], 0.90f * w, 0.30f * h, l3r, 0x0080u, 0, 0, "R3");
 }
 
 #ifdef __cplusplus

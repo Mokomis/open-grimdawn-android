@@ -1692,7 +1692,7 @@ static _Atomic int g_phys_pad_active = 0;
 static _Atomic uint32_t g_touch_pressed_mask = 0;
 static _Atomic float g_touch_stick_nx = 0.0f, g_touch_stick_ny = 0.0f;
 static int g_touch_stick_pid = -1;
-static int g_touch_btn_pid[OGD_TB_COUNT] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
+static int g_touch_btn_pid[OGD_TB_COUNT] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
 extern void ogd_touch_ctrl_cfg(int *out_mode, float *out_opacity, float *out_scale) __attribute__((weak));
 extern int  ogd_vmouse_trigger_mode(void) __attribute__((weak));
 static uint16_t g_lstick_held_dir;
