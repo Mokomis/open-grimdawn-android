@@ -386,6 +386,10 @@ static HRESULT COM f_create_chain(obj *f, obj *device, const DXGI_SWAP_CHAIN_DES
     region_ceiling_width = s->w;
     region_ceiling_height = s->h;
     render_region_level = OA_RESOLUTION_FULL;
+    {
+        extern void ogd_android_set_game_size(int w, int h);
+        ogd_android_set_game_size((int)s->w, (int)s->h);
+    }
     uint64_t generation;
     ANativeWindow *window=oa_android_present_lock(&generation);
     if (window) {
@@ -850,6 +854,10 @@ static HRESULT COM s_resize(oa_chain *s, UINT n, UINT w, UINT h, UINT fmt, UINT 
     if (h) s->h = h;
     if (fmt) s->fmt = fmt;
     logf_("ResizeBuffers %ux%u", s->w, s->h);
+    {
+        extern void ogd_android_set_game_size(int w, int h);
+        ogd_android_set_game_size((int)s->w, (int)s->h);
+    }
     end_rendering(g_ctx);
     o_release(&s->back->o);
     make_back(s);

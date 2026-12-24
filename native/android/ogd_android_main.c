@@ -33,6 +33,7 @@
 #include "oa_android_window_lifecycle.h"
 #include "ogd_imgui_menu.h"
 #include "ogd_touch_layout.h"
+#include "vk_support/display_android.h"
 
 extern const X86FnEntry x86_fns_grimdawn[];
 extern const uint32_t x86_fns_grimdawn_count;
@@ -421,6 +422,32 @@ __attribute__((visibility("hidden"))) void ogd_android_open_url(const char *url)
 }
 static _Atomic int g_buf_width = 1280;
 static _Atomic int g_buf_height = 720;
+static _Atomic int g_game_w = 0;
+static _Atomic int g_game_h = 0;
+
+void ogd_android_set_game_size(int w, int h)
+{
+    if (w > 0 && h > 0) {
+        atomic_store_explicit(&g_game_w, w, memory_order_release);
+        atomic_store_explicit(&g_game_h, h, memory_order_release);
+    }
+}
+
+static void ogd_surface_to_game(int sx, int sy, int *out_gx, int *out_gy)
+{
+    int vw = (g_app && g_app->window) ? ANativeWindow_getWidth(g_app->window) : atomic_load_explicit(&g_buf_width, memory_order_relaxed);
+    int vh = (g_app && g_app->window) ? ANativeWindow_getHeight(g_app->window) : atomic_load_explicit(&g_buf_height, memory_order_relaxed);
+    int gw = atomic_load_explicit(&g_game_w, memory_order_acquire);
+    int gh = atomic_load_explicit(&g_game_h, memory_order_acquire);
+    if (gw <= 0 || gh <= 0 || vw <= 0 || vh <= 0 || (gw == vw && gh == vh)) {
+        *out_gx = sx;
+        *out_gy = sy;
+        return;
+    }
+    OaViewport vp = oa_centered_viewport(vw, vh, gw, gh);
+    *out_gx = oa_viewport_input(sx, vp.x, vp.width, gw);
+    *out_gy = oa_viewport_input(sy, vp.y, vp.height, gh);
+}
 static atomic_int g_vmouse_on = 0;
 static atomic_int g_vmouse_ix = 960;
 static atomic_int g_vmouse_iy = 540;
@@ -2443,13 +2470,15 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
                     }
                 }
             }
-            rt_android_mouse_move(x, y);
+            int gx = x, gy = y;
+            ogd_surface_to_game(x, y, &gx, &gy);
+            rt_android_mouse_move(gx, gy);
             if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_POINTER_DOWN) {
                 if (is_touch) g_touch_park_ms = 0ull;
-                rt_android_mouse_button(0, 1, x, y);
+                rt_android_mouse_button(0, 1, gx, gy);
             } else if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_POINTER_UP ||
                        action == AMOTION_EVENT_ACTION_CANCEL) {
-                rt_android_mouse_button(0, 0, x, y);
+                rt_android_mouse_button(0, 0, gx, gy);
                 if (is_touch) g_touch_park_ms = ogd_now_ms() + 250ull;
             }
             return 1;
@@ -2562,16 +2591,26 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
                         g_pad_lx = 0; g_pad_ly = 0; g_pad_rx = 0; g_pad_ry = 0;
                         ogd_push_pad();
                         if (ogd_imgui_is_open()) ogd_imgui_on_mouse((float)mx, (float)my, 0, 0);
-                        else rt_android_mouse_move(mx, my);
+                        else {
+                            int gx = mx, gy = my;
+                            ogd_surface_to_game(mx, my, &gx, &gy);
+                            rt_android_mouse_move(gx, gy);
+                        }
                     } else {
                         if (g_vmouse_btn_l) {
                             g_vmouse_btn_l = 0;
                             if (ogd_imgui_is_open()) ogd_imgui_on_mouse(g_vmouse_x, g_vmouse_y, 1, 0);
-                            else rt_android_mouse_button(0, 0, (int)g_vmouse_x, (int)g_vmouse_y);
+                            else {
+                                int gx = (int)g_vmouse_x, gy = (int)g_vmouse_y;
+                                ogd_surface_to_game((int)g_vmouse_x, (int)g_vmouse_y, &gx, &gy);
+                                rt_android_mouse_button(0, 0, gx, gy);
+                            }
                         }
                         if (g_vmouse_btn_r) {
                             g_vmouse_btn_r = 0;
-                            rt_android_mouse_button(1, 0, (int)g_vmouse_x, (int)g_vmouse_y);
+                            int gx = (int)g_vmouse_x, gy = (int)g_vmouse_y;
+                            ogd_surface_to_game((int)g_vmouse_x, (int)g_vmouse_y, &gx, &gy);
+                            rt_android_mouse_button(1, 0, gx, gy);
                         }
                     }
                     rt_log("OGD_VMOUSE: %s at (%d,%d) (mode=%d)", on ? "ON" : "OFF", (int)g_vmouse_x, (int)g_vmouse_y, vmode);
@@ -2588,13 +2627,17 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
                 if (ogd_imgui_is_open()) {
                     ogd_imgui_on_mouse(g_vmouse_x, g_vmouse_y, 1, down ? 1 : 0);
                 } else {
-                    rt_android_mouse_button(0, down ? 1 : 0, (int)g_vmouse_x, (int)g_vmouse_y);
+                    int gx = (int)g_vmouse_x, gy = (int)g_vmouse_y;
+                    ogd_surface_to_game((int)g_vmouse_x, (int)g_vmouse_y, &gx, &gy);
+                    rt_android_mouse_button(0, down ? 1 : 0, gx, gy);
                 }
                 return 1;
             }
             if (code == AKEYCODE_BUTTON_X && !ogd_imgui_is_open()) {
                 g_vmouse_btn_r = down ? 1 : 0;
-                rt_android_mouse_button(1, down ? 1 : 0, (int)g_vmouse_x, (int)g_vmouse_y);
+                int gx = (int)g_vmouse_x, gy = (int)g_vmouse_y;
+                ogd_surface_to_game((int)g_vmouse_x, (int)g_vmouse_y, &gx, &gy);
+                rt_android_mouse_button(1, down ? 1 : 0, gx, gy);
                 return 1;
             }
         }
@@ -2918,7 +2961,11 @@ void android_main(struct android_app *app)
                     atomic_store_explicit(&g_vmouse_ix, ix, memory_order_relaxed);
                     atomic_store_explicit(&g_vmouse_iy, iy, memory_order_relaxed);
                     if (ogd_imgui_is_open()) ogd_imgui_on_mouse((float)ix, (float)iy, 0, 0);
-                    else rt_android_mouse_move(ix, iy);
+                    else {
+                        int gx = ix, gy = iy;
+                        ogd_surface_to_game(ix, iy, &gx, &gy);
+                        rt_android_mouse_move(gx, gy);
+                    }
                 }
             }
         } else {
