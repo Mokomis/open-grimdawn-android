@@ -447,6 +447,9 @@ static int64_t g_t_wait, g_t_acquire, g_t_submit, g_t_qsub, g_t_qpres;
 void oa_perf_frame(uint64_t,unsigned,unsigned);
 
 extern int rt_android_is_foreground(void);
+extern int ogd_android_should_pause_render(void);
+extern int ogd_android_is_destroying(void);
+static int g_fps_cap_reset = 0;
 
 static void update_render_resolution(oa_chain *s, uint64_t now, int presented)
 {
@@ -622,9 +625,10 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
         int cap = ogd_fps_cap();
         static int64_t next_ns = 0;
         static int prev_cap = 0;
-        if (cap != prev_cap) {
+        if (cap != prev_cap || g_fps_cap_reset) {
             next_ns = 0;
             prev_cap = cap;
+            g_fps_cap_reset = 0;
         }
         if (cap > 0) {
             const int64_t step_ns = INT64_C(1000000000) / (int64_t)cap;
@@ -699,7 +703,28 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     }
     LeaveCriticalSection(&g_lock);
     oa_android_present_unlock();
-    if(!window_ready)usleep(16000); /* Avoid an uncapped render loop while the app has no surface. */
+    if (ogd_android_should_pause_render() || (!window_ready && g_frame > 1)) {
+        struct timespec tp0, tp1;
+        clock_gettime(CLOCK_MONOTONIC, &tp0);
+        logf_("PRESENT paused (window_ready=%d paused=%d); idling until foreground resume",
+              window_ready, ogd_android_should_pause_render());
+        while (!ogd_android_is_destroying()) {
+            usleep(50000);
+            int paused = ogd_android_should_pause_render();
+            uint64_t wg = 0;
+            ANativeWindow *w = oa_android_present_lock(&wg);
+            int has_win = (w != NULL);
+            oa_android_present_unlock();
+            if (!paused && has_win) break;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &tp1);
+        uint64_t elapsed_ms = (uint64_t)(tp1.tv_sec - tp0.tv_sec) * 1000ull +
+                              (uint64_t)((tp1.tv_nsec - tp0.tv_nsec) / 1000000L);
+        logf_("PRESENT resumed after %llu ms", (unsigned long long)elapsed_ms);
+        g_fps_cap_reset = 1;
+    } else if (!window_ready) {
+        usleep(16000); /* Avoid an uncapped render loop during initial startup before window attach. */
+    }
     QueryPerformanceCounter(&q2);
     f->submit_time_ns = q2.QuadPart;
     static LARGE_INTEGER hitch_prev_ret = {0};

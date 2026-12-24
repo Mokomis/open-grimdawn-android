@@ -424,6 +424,19 @@ static _Atomic int g_buf_width = 1280;
 static _Atomic int g_buf_height = 720;
 static _Atomic int g_game_w = 0;
 static _Atomic int g_game_h = 0;
+static _Atomic int g_app_paused = 0;
+static _Atomic int g_app_destroying = 0;
+
+int ogd_android_should_pause_render(void)
+{
+    return atomic_load_explicit(&g_app_paused, memory_order_acquire) &&
+           !atomic_load_explicit(&g_app_destroying, memory_order_acquire);
+}
+
+int ogd_android_is_destroying(void)
+{
+    return atomic_load_explicit(&g_app_destroying, memory_order_acquire);
+}
 
 void ogd_android_set_game_size(int w, int h)
 {
@@ -1647,12 +1660,24 @@ static void ogd_on_app_cmd(struct android_app *app, int32_t cmd)
 #ifdef OGD_PGO_GEN
         ogd_pgo_flush_now("pause");
 #endif
+        atomic_store_explicit(&g_app_paused, 1, memory_order_release);
         rt_android_set_foreground(0);
         ogd_dsound_set_muted(1);
         break;
+    case APP_CMD_STOP:
+        atomic_store_explicit(&g_app_paused, 1, memory_order_release);
+        ogd_dsound_set_muted(1);
+        break;
+    case APP_CMD_START:
+        atomic_store_explicit(&g_app_paused, 0, memory_order_release);
+        break;
     case APP_CMD_RESUME:
+        atomic_store_explicit(&g_app_paused, 0, memory_order_release);
         rt_android_set_foreground(1);
         ogd_dsound_set_muted(0);
+        break;
+    case APP_CMD_DESTROY:
+        atomic_store_explicit(&g_app_destroying, 1, memory_order_release);
         break;
     default:
         break;
