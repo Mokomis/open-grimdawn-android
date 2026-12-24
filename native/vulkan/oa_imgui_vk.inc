@@ -237,12 +237,19 @@ static void imgui_update_telemetry(oa_chain *s)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now = (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
     if (last_ns > 0 && now > last_ns) {
-        float inst_fps = 1e9f / (float)(now - last_ns);
-        if (inst_fps > 0.5f && inst_fps < 1000.0f) {
-            smooth_fps = smooth_fps > 0.1f ? (smooth_fps * 0.90f + inst_fps * 0.10f) : inst_fps;
+        uint64_t dt_ns = now - last_ns;
+        if (dt_ns > UINT64_C(2000000000)) {
+            last_ns = now;
+        } else {
+            float inst_fps = 1e9f / (float)dt_ns;
+            if (inst_fps > 0.5f && inst_fps < 1000.0f) {
+                smooth_fps = smooth_fps > 0.1f ? (smooth_fps * 0.90f + inst_fps * 0.10f) : inst_fps;
+            }
+            last_ns = now;
         }
+    } else {
+        last_ns = now;
     }
-    last_ns = now;
 
     if ((frame_counter++ & 15u) == 0u) {
         ogd_imgui_set_stats(smooth_fps, cur_draws, g_has_bc,
@@ -257,8 +264,6 @@ static void oa_imgui_render(oa_chain *s, oa_frame *f, uint32_t idx)
         return;
     if (!imgui_vk_init(s))
         return;
-
-    imgui_update_telemetry(s);
 
     OgdImFrame frame;
     if (!ogd_imgui_build_c_frame(&frame))

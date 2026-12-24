@@ -652,7 +652,7 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
                     if (t >= next_ns) break;
                     if (next_ns - t > INT64_C(200000)) sched_yield();
                 }
-                next_ns = (t - next_ns > step_ns / 4) ? (t + step_ns) : (next_ns + step_ns);
+                next_ns = (t - next_ns > INT64_C(500000)) ? (t + step_ns) : (next_ns + step_ns);
             }
         }
     }
@@ -703,6 +703,9 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     }
     LeaveCriticalSection(&g_lock);
     oa_android_present_unlock();
+    if (acquired.valid) {
+        imgui_update_telemetry(s);
+    }
     if (ogd_android_should_pause_render() || (!window_ready && g_frame > 1)) {
         struct timespec tp0, tp1;
         clock_gettime(CLOCK_MONOTONIC, &tp0);
