@@ -426,44 +426,40 @@ uint32_t rt_heap_realloc(uint32_t p, uint32_t size, int zero)
 
 /* ------------------------------------------------------------------ dispatch */
 
-#define FN_HASH_BITS 20
 X86Fn x86_fn_table[X86_FN_TABLE_MAX];
 static uint32_t x86_fn_count = 1u; /* slot 0 reserved */
-static struct { uint32_t addr, id; X86Fn fn; } fn_hash[1u << FN_HASH_BITS];
+static uint32_t *fn_l1[65536];
 
 static void fn_add(uint32_t addr, X86Fn fn)
 {
-    uint32_t h = (addr * 2654435761u) >> (32 - FN_HASH_BITS);
-    while (fn_hash[h].fn && fn_hash[h].addr != addr) h = (h + 1) & ((1u << FN_HASH_BITS) - 1);
-    if (fn_hash[h].fn && fn_hash[h].id) {
-        __atomic_store_n(&x86_fn_table[fn_hash[h].id], fn, __ATOMIC_RELEASE);
+    uint32_t hi = addr >> 16;
+    uint32_t lo = addr & 0xFFFFu;
+    uint32_t *page = __atomic_load_n(&fn_l1[hi], __ATOMIC_ACQUIRE);
+    if (!page) {
+        page = calloc(65536, sizeof(uint32_t));
+        if (!page) rt_fatal("OOM allocating dispatch page %#x", hi << 16);
+        __atomic_store_n(&fn_l1[hi], page, __ATOMIC_RELEASE);
+    }
+    uint32_t existing = page[lo];
+    if (existing) {
+        __atomic_store_n(&x86_fn_table[existing], fn, __ATOMIC_RELEASE);
     } else if (x86_fn_count < X86_FN_TABLE_MAX) {
         uint32_t id = x86_fn_count++;
-        fn_hash[h].id = id;
         __atomic_store_n(&x86_fn_table[id], fn, __ATOMIC_RELEASE);
+        __atomic_store_n(&page[lo], id, __ATOMIC_RELEASE);
     }
-    fn_hash[h].addr = addr;
-    fn_hash[h].fn = fn;
 }
 
 static uint32_t fn_find_id(uint32_t addr)
 {
-    uint32_t h = (addr * 2654435761u) >> (32 - FN_HASH_BITS);
-    while (fn_hash[h].fn) {
-        if (fn_hash[h].addr == addr) return fn_hash[h].id;
-        h = (h + 1) & ((1u << FN_HASH_BITS) - 1);
-    }
-    return 0u;
+    uint32_t *page = __atomic_load_n(&fn_l1[addr >> 16], __ATOMIC_ACQUIRE);
+    return page ? page[addr & 0xFFFFu] : 0u;
 }
 
 static X86Fn fn_find(uint32_t addr)
 {
-    uint32_t h = (addr * 2654435761u) >> (32 - FN_HASH_BITS);
-    while (fn_hash[h].fn) {
-        if (fn_hash[h].addr == addr) return fn_hash[h].fn;
-        h = (h + 1) & ((1u << FN_HASH_BITS) - 1);
-    }
-    return NULL;
+    uint32_t id = fn_find_id(addr);
+    return id ? x86_fn_table[id] : NULL;
 }
 
 typedef struct { char dll[64], name[512]; HleFn fn; uint8_t nargs, stub, called; uint32_t calls; } Thunk;

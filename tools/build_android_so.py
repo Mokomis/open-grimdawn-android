@@ -265,7 +265,7 @@ def main() -> None:
             fp_flag = "-ffp-contract=off"
             obj = mod_obj_dir / (src.stem + ".o")
             flags = common + [
-                opt, fp_flag, tso_flag, "-DX86_FLOAT_PLAIN=1",
+                opt, fp_flag, tso_flag, "-DX86_FLOAT_PLAIN=1", "-DX86_RESTRICT=restrict",
                 "-fvisibility=hidden", "-fno-semantic-interposition",
                 "-Wno-unused-label", "-Wno-unused-variable", "-Wno-unused-parameter",
             ] + lifted_inc
