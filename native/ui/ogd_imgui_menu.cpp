@@ -1433,6 +1433,7 @@ void draw_menu_overlay() {
         g_pending_tab = -1;
     }
 
+    bool focus_initial = g_just_opened;
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(drawer_w, (float)g_fb_h), ImGuiCond_Always);
     if (g_just_opened) {
@@ -1456,7 +1457,8 @@ void draw_menu_overlay() {
 
         /* Left sidebar */
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 22.0f));
-        ImGui::BeginChild("##DrawerSide", ImVec2(sidebar_w, (float)g_fb_h), ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::BeginChild("##DrawerSide", ImVec2(sidebar_w, (float)g_fb_h),
+                          ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
         {
             ImGui::TextColored(ImVec4(0.98f, 0.90f, 0.71f, 1.0f), "OPEN GRIM DAWN");
             const char *vk_lbl = ogd_vk_driver_label ? ogd_vk_driver_label() : "Vulkan";
@@ -1480,8 +1482,14 @@ void draw_menu_overlay() {
                     active ? ImVec4(0.84f, 0.74f, 0.48f, 0.92f) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
                 ImGui::PushStyleColor(ImGuiCol_Text,
                     active ? ImVec4(1.00f, 0.94f, 0.78f, 1.00f) : ImVec4(0.82f, 0.79f, 0.72f, 0.92f));
+                if (focus_initial && active) {
+                    ImGui::SetKeyboardFocusHere();
+                }
                 if (ImGui::Button(kTabNames[i], ImVec2(-1.0f, 48.0f))) {
                     g_active_tab = i;
+                }
+                if (active) {
+                    ImGui::SetItemDefaultFocus();
                 }
                 ImGui::PopStyleColor(4);
                 ImGui::PopStyleVar();
@@ -1520,7 +1528,7 @@ void draw_menu_overlay() {
         ImGui::SameLine(0.0f, 1.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24.0f, 22.0f));
         ImGui::BeginChild("##DrawerSheet", ImVec2(drawer_w - sidebar_w - 2.0f, (float)g_fb_h),
-                          ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         {
             ImGui::TextColored(ImVec4(0.95f, 0.87f, 0.67f, 1.0f), "%s", kTabNames[g_active_tab]);
@@ -1532,7 +1540,7 @@ void draw_menu_overlay() {
             ImGui::Separator();
             ImGui::Spacing();
 
-            ImGui::BeginChild("##DrawerBody", ImVec2(0.0f, -40.0f), ImGuiChildFlags_None);
+            ImGui::BeginChild("##DrawerBody", ImVec2(0.0f, -40.0f), ImGuiChildFlags_NavFlattened);
             switch (g_active_tab) {
                 case 0: draw_display_graphics_section(); break;
                 case 1: draw_performance_driver_section(); break;
