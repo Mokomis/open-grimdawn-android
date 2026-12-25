@@ -1146,6 +1146,7 @@ extern void rt_android_mouse_button(int button, int down, int x, int y);
 extern void rt_android_mouse_wheel(int delta, int x, int y);
 extern void rt_android_key(uint32_t vk, uint32_t scan, int extended, int down);
 extern int ogd_android_get_key_down(uint32_t vk);
+extern void ogd_android_get_game_size(int *out_w, int *out_h) __attribute__((weak));
 #endif
 
 static uint32_t u_wndproc_guest;
@@ -1219,7 +1220,17 @@ static void u_SetWindowTextA(X86Ctx *ctx)
 static void u_GetClientRect(X86Ctx *ctx)
 {
     uint32_t r = A(1);
-    if (!u_window_created) ogd_screen_dims(&u_win_w, &u_win_h);
+#if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
+    if (ogd_android_get_game_size) {
+        int gw = 0, gh = 0;
+        ogd_android_get_game_size(&gw, &gh);
+        if (gw > 0 && gh > 0) {
+            u_win_w = (uint32_t)gw;
+            u_win_h = (uint32_t)gh;
+        }
+    }
+#endif
+    if (!u_window_created && (!u_win_w || !u_win_h)) ogd_screen_dims(&u_win_w, &u_win_h);
     if (r) { st32(r + 0, 0); st32(r + 4, 0); st32(r + 8, u_win_w); st32(r + 12, u_win_h); }
     RET(1);
 }
@@ -1268,13 +1279,9 @@ static void u_GetCursorPos(X86Ctx *ctx)
     if (p) {
 #if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
         int mx = 0, my = 0;
-        uint32_t bw, bh;
-        ogd_screen_dims(&bw, &bh);
         ogd_android_get_mouse(&mx, &my, NULL);
-        int32_t gx = bw ? (int32_t)(((int64_t)mx * (int64_t)u_win_w) / (int64_t)bw) : mx;
-        int32_t gy = bh ? (int32_t)(((int64_t)my * (int64_t)u_win_h) / (int64_t)bh) : my;
-        st32(p + 0, (uint32_t)gx);
-        st32(p + 4, (uint32_t)gy);
+        st32(p + 0, (uint32_t)mx);
+        st32(p + 4, (uint32_t)my);
 #else
         st32(p + 0, u_win_w / 2u);
         st32(p + 4, u_win_h / 2u);
@@ -1287,11 +1294,7 @@ static void u_SetCursorPos(X86Ctx *ctx)
     int32_t gx = (int32_t)A(0);
     int32_t gy = (int32_t)A(1);
 #if defined(__ANDROID__) || defined(OGD_USE_VULKAN_BACKEND)
-    uint32_t bw, bh;
-    ogd_screen_dims(&bw, &bh);
-    int mx = (u_win_w && bw) ? (int)(((int64_t)gx * (int64_t)bw) / (int64_t)u_win_w) : gx;
-    int my = (u_win_h && bh) ? (int)(((int64_t)gy * (int64_t)bh) / (int64_t)u_win_h) : gy;
-    ogd_android_set_cursor_pos(mx, my);
+    ogd_android_set_cursor_pos((int)gx, (int)gy);
 #else
     (void)gx; (void)gy;
 #endif

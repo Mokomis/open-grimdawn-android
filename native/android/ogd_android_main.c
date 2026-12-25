@@ -446,6 +446,12 @@ void ogd_android_set_game_size(int w, int h)
     }
 }
 
+void ogd_android_get_game_size(int *out_w, int *out_h)
+{
+    if (out_w) *out_w = atomic_load_explicit(&g_game_w, memory_order_acquire);
+    if (out_h) *out_h = atomic_load_explicit(&g_game_h, memory_order_acquire);
+}
+
 static void ogd_surface_to_game(int sx, int sy, int *out_gx, int *out_gy)
 {
     int vw = (g_app && g_app->window) ? ANativeWindow_getWidth(g_app->window) : atomic_load_explicit(&g_buf_width, memory_order_relaxed);
