@@ -541,42 +541,35 @@ public final class OgdSetupActivity extends Activity {
         rootPanel.setPadding(padX, padY, padX, padY);
 
         boolean wide = getResources().getConfiguration().screenWidthDp > getResources().getConfiguration().screenHeightDp;
+        heroBgView.setVisibility(View.VISIBLE);
+        heroScrimView.setVisibility(View.VISIBLE);
+        rootPanel.setBackground(null);
         if (currentPage == PAGE_HOME) {
-            heroBgView.setVisibility(View.VISIBLE);
-            heroScrimView.setVisibility(View.VISIBLE);
             GradientDrawable scrim = wide
                     ? new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                             new int[]{0xf20a0e10, 0xd40a0e10, 0x400a0e10, 0x0c0a0e10})
                     : new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
                             new int[]{0xf50a0e10, 0xcc0a0e10, 0x350a0e10, 0x150a0e10});
             heroScrimView.setBackground(scrim);
-            rootPanel.setBackground(null);
             wizardMode = false;
             renderLauncherHome();
-        } else if (currentPage == PAGE_INSTALL) {
-            heroBgView.setVisibility(View.GONE);
-            heroScrimView.setVisibility(View.GONE);
-            rootPanel.setBackground(OgdDialogs.makeLauncherBackdrop());
-            wizardMode = true;
-            renderOneScreenInstall();
-        } else if (currentPage == PAGE_MODS) {
-            heroBgView.setVisibility(View.GONE);
-            heroScrimView.setVisibility(View.GONE);
-            rootPanel.setBackground(OgdDialogs.makeLauncherBackdrop());
-            wizardMode = false;
-            renderModsPage();
-        } else if (currentPage == PAGE_SAVES) {
-            heroBgView.setVisibility(View.GONE);
-            heroScrimView.setVisibility(View.GONE);
-            rootPanel.setBackground(OgdDialogs.makeLauncherBackdrop());
-            wizardMode = false;
-            renderSavesPage();
         } else {
-            heroBgView.setVisibility(View.GONE);
-            heroScrimView.setVisibility(View.GONE);
-            rootPanel.setBackground(OgdDialogs.makeLauncherBackdrop());
-            wizardMode = false;
-            renderSettingsPage();
+            heroScrimView.setBackground(new GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{0xf20a0e10, 0xe60a0e10, 0xd60a0e10}));
+            if (currentPage == PAGE_INSTALL) {
+                wizardMode = true;
+                renderOneScreenInstall();
+            } else if (currentPage == PAGE_MODS) {
+                wizardMode = false;
+                renderModsPage();
+            } else if (currentPage == PAGE_SAVES) {
+                wizardMode = false;
+                renderSavesPage();
+            } else {
+                wizardMode = false;
+                renderSettingsPage();
+            }
         }
     }
 
@@ -883,6 +876,23 @@ public final class OgdSetupActivity extends Activity {
         tlp.leftMargin = OgdDialogs.dp(this, 14);
         topBar.addView(title, tlp);
 
+        TextView edBadge = new TextView(this);
+        edBadge.setText(selectedEdition.displayName());
+        edBadge.setTextSize(11.5f);
+        edBadge.setTextColor(0xffe5c98b);
+        edBadge.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        edBadge.setLetterSpacing(0.06f);
+        edBadge.setGravity(Gravity.CENTER);
+        edBadge.setPadding(OgdDialogs.dp(this, 12), OgdDialogs.dp(this, 4),
+                OgdDialogs.dp(this, 12), OgdDialogs.dp(this, 4));
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setColor(0xaa151b1d);
+        badgeBg.setStroke(Math.max(1, OgdDialogs.dp(this, 1f)), 0x66aa9365);
+        badgeBg.setCornerRadius(OgdDialogs.dp(this, 14f));
+        edBadge.setBackground(badgeBg);
+        topBar.addView(edBadge, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         if (subtitleText != null && !subtitleText.isEmpty()) {
             headerSubView.setText(subtitleText);
             headerSubView.setTextSize(12.5f);
@@ -894,13 +904,20 @@ public final class OgdSetupActivity extends Activity {
             rootPanel.addView(headerSubView, slp);
         }
 
+        View divider = new View(this);
+        divider.setBackgroundColor(0x33aa9365);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, OgdDialogs.dp(this, 1f)));
+        divLp.topMargin = OgdDialogs.dp(this, 8);
+        rootPanel.addView(divider, divLp);
+
         ScrollView midScroll = new ScrollView(this);
         midScroll.setFillViewport(true);
         midScroll.addView(stepContainer, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        mlp.topMargin = OgdDialogs.dp(this, 10);
+        mlp.topMargin = OgdDialogs.dp(this, 8);
         rootPanel.addView(midScroll, mlp);
 
         footerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1011,18 +1028,16 @@ public final class OgdSetupActivity extends Activity {
         manageStatusView = makeStatusText();
 
         OgdModManager.RainbowStatus rbStatus = OgdModManager.inspectRainbow(selectedRoot);
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Rainbow Filter", 0));
         LinearLayout rbRow = new LinearLayout(this);
         rbRow.setOrientation(LinearLayout.HORIZONTAL);
-        stepContainer.addView(rbRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        rbRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rbRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rbRowLp.topMargin = OgdDialogs.dp(this, 4);
+        stepContainer.addView(rbRow, rbRowLp);
 
-        TextView rbLabel = new TextView(this);
-        rbLabel.setTextSize(12.5f);
-        rbLabel.setTextColor(0xffece5d3);
-        rbLabel.setBackgroundColor(0xff161e20);
-        rbLabel.setPadding(OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 8),
-                OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 8));
-        rbLabel.setText("Rainbow Filter: " + rbStatus.summary);
+        TextView rbLabel = makeInlineBadge("Status: " + rbStatus.summary);
         rbRow.addView(rbLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
 
         Button rbInstallBtn = new Button(this);
@@ -1071,23 +1086,19 @@ public final class OgdSetupActivity extends Activity {
             rbRow.addView(rbRemoveBtn, rbrlp);
         }
 
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Custom Mods", 12));
         LinearLayout modHeaderRow = new LinearLayout(this);
         modHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+        modHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams mhlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        mhlp.topMargin = OgdDialogs.dp(this, 12);
+        mhlp.topMargin = OgdDialogs.dp(this, 4);
         stepContainer.addView(modHeaderRow, mhlp);
 
         List<OgdModManager.ModEntry> installedMods = OgdModManager.listMods(selectedRoot);
-        TextView modLabel = new TextView(this);
-        modLabel.setTextSize(12.5f);
-        modLabel.setTextColor(0xffece5d3);
-        modLabel.setBackgroundColor(0xff161e20);
-        modLabel.setPadding(OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 8),
-                OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 8));
-        modLabel.setText(installedMods.isEmpty()
-                ? "Custom Mods: None installed"
-                : "Custom Mods: " + installedMods.size() + " installed");
+        TextView modLabel = makeInlineBadge(installedMods.isEmpty()
+                ? "No custom mods installed"
+                : installedMods.size() + " installed");
         modHeaderRow.addView(modLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
 
         Button modInstallBtn = new Button(this);
@@ -1102,18 +1113,16 @@ public final class OgdSetupActivity extends Activity {
         for (final OgdModManager.ModEntry mod : installedMods) {
             LinearLayout mRow = new LinearLayout(this);
             mRow.setOrientation(LinearLayout.HORIZONTAL);
+            mRow.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             ml.topMargin = OgdDialogs.dp(this, 6);
             stepContainer.addView(mRow, ml);
 
-            TextView mName = new TextView(this);
+            TextView mName = makeInlineBadge(mod.name + " (" + OgdModManager.formatSize(mod.sizeBytes) + ") ["
+                    + (mod.enabled ? "Enabled" : "Disabled") + "]");
             mName.setTextSize(12f);
             mName.setTextColor(mod.enabled ? 0xffece5d3 : 0xff9a9282);
-            mName.setText(mod.name + " (" + OgdModManager.formatSize(mod.sizeBytes) + ") ["
-                    + (mod.enabled ? "Enabled" : "Disabled") + "]");
-            mName.setPadding(OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 6),
-                    OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 6));
             mRow.addView(mName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
 
             Button mToggle = new Button(this);
@@ -1162,14 +1171,19 @@ public final class OgdSetupActivity extends Activity {
                 "Manage characters, stashes, and expansion folders for " + selectedEdition.displayName() + ".");
         int gap = OgdDialogs.dp(this, 8);
 
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Installed Content", 0));
         manageChecklistView = makeInfoCard(buildInstalledChecklist(selectedRoot, selectedEdition.displayName()));
-        stepContainer.addView(manageChecklistView);
+        LinearLayout.LayoutParams mclLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mclLp.topMargin = OgdDialogs.dp(this, 4);
+        stepContainer.addView(manageChecklistView, mclLp);
 
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Save Data", 10));
         LinearLayout saveRow = new LinearLayout(this);
         saveRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams svrLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        svrLp.topMargin = OgdDialogs.dp(this, 12);
+        svrLp.topMargin = OgdDialogs.dp(this, 4);
         stepContainer.addView(saveRow, svrLp);
 
         Button exportSavesBtn = new Button(this);
@@ -1188,11 +1202,12 @@ public final class OgdSetupActivity extends Activity {
         islp.leftMargin = gap;
         saveRow.addView(importSavesBtn, islp);
 
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Expansions & Setup", 10));
         LinearLayout dlcRow = new LinearLayout(this);
         dlcRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams drp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        drp.topMargin = gap;
+        drp.topMargin = OgdDialogs.dp(this, 4);
         stepContainer.addView(dlcRow, drp);
 
         Button addDlcBtn = new Button(this);
@@ -1284,18 +1299,13 @@ public final class OgdSetupActivity extends Activity {
             stepContainer.addView(OgdDialogs.sectionLabel(this, "GPU Compatibility (Mali / System Vulkan)", 8));
             LinearLayout maliRow = new LinearLayout(this);
             maliRow.setOrientation(LinearLayout.HORIZONTAL);
+            maliRow.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             dlp.topMargin = OgdDialogs.dp(this, 4);
             stepContainer.addView(maliRow, dlp);
 
-            manageDriverView = new TextView(this);
-            manageDriverView.setTextSize(12.5f);
-            manageDriverView.setTextColor(0xffece5d3);
-            manageDriverView.setBackgroundColor(0xff161e20);
-            manageDriverView.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6),
-                    OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
-            manageDriverView.setText("GPU: " + gpuInfo.displaySummary());
+            manageDriverView = makeInlineBadge("GPU: " + gpuInfo.displaySummary());
             maliRow.addView(manageDriverView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
 
             boolean curSafe = readSafeVulkanSetting(selectedRoot);
@@ -1320,18 +1330,13 @@ public final class OgdSetupActivity extends Activity {
             stepContainer.addView(OgdDialogs.sectionLabel(this, "Custom Local Vulkan Driver (e.g. RADV Exynos)", 6));
             LinearLayout drvRow = new LinearLayout(this);
             drvRow.setOrientation(LinearLayout.HORIZONTAL);
+            drvRow.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams cdlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             cdlp.topMargin = OgdDialogs.dp(this, 4);
             stepContainer.addView(drvRow, cdlp);
 
-            TextView drvNameView = new TextView(this);
-            drvNameView.setTextSize(12.5f);
-            drvNameView.setTextColor(0xffece5d3);
-            drvNameView.setBackgroundColor(0xff161e20);
-            drvNameView.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6),
-                    OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
-            drvNameView.setText("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
+            TextView drvNameView = makeInlineBadge("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
             drvRow.addView(drvNameView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
 
             Button selDrvBtn = new Button(this);
@@ -1355,18 +1360,13 @@ public final class OgdSetupActivity extends Activity {
             stepContainer.addView(OgdDialogs.sectionLabel(this, "GPU Driver (Adreno / Turnip)", 8));
             LinearLayout drvRow = new LinearLayout(this);
             drvRow.setOrientation(LinearLayout.HORIZONTAL);
+            drvRow.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             dlp.topMargin = OgdDialogs.dp(this, 4);
             stepContainer.addView(drvRow, dlp);
 
-            manageDriverView = new TextView(this);
-            manageDriverView.setTextSize(12.5f);
-            manageDriverView.setTextColor(0xffece5d3);
-            manageDriverView.setBackgroundColor(0xff161e20);
-            manageDriverView.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6),
-                    OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
-            manageDriverView.setText("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
+            manageDriverView = makeInlineBadge("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
             drvRow.addView(manageDriverView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
 
             Button selDrvBtn = new Button(this);
@@ -2401,18 +2401,13 @@ public final class OgdSetupActivity extends Activity {
             stepContainer.addView(OgdDialogs.sectionLabel(this, "Custom Local Vulkan Driver (e.g. RADV Exynos)", 6));
             LinearLayout drvRow = new LinearLayout(this);
             drvRow.setOrientation(LinearLayout.HORIZONTAL);
+            drvRow.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout.LayoutParams cdlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             cdlp.topMargin = OgdDialogs.dp(this, 4);
             stepContainer.addView(drvRow, cdlp);
 
-            TextView drvNameView = new TextView(this);
-            drvNameView.setTextSize(12.5f);
-            drvNameView.setTextColor(0xffece5d3);
-            drvNameView.setBackgroundColor(0xff161e20);
-            drvNameView.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6),
-                    OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
-            drvNameView.setText("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
+            TextView drvNameView = makeInlineBadge("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
             drvRow.addView(drvNameView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
 
             Button selDrvBtn = new Button(this);
@@ -3462,11 +3457,20 @@ public final class OgdSetupActivity extends Activity {
         tv.setTextColor(0xffece5d3);
         int pad = OgdDialogs.dp(this, 10);
         tv.setPadding(pad, pad, pad, pad);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xff161e20);
-        bg.setStroke(Math.max(1, OgdDialogs.dp(this, 1f)), 0xff463f32);
-        bg.setCornerRadius(OgdDialogs.dp(this, 4f));
-        tv.setBackground(bg);
+        tv.setBackground(OgdDialogs.makePanelCardBg(this));
+        return tv;
+    }
+
+    private TextView makeInlineBadge(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(12.5f);
+        tv.setTextColor(0xffece5d3);
+        tv.setGravity(Gravity.CENTER_VERTICAL);
+        tv.setMinHeight(OgdDialogs.dp(this, 42));
+        tv.setPadding(OgdDialogs.dp(this, 12), OgdDialogs.dp(this, 6),
+                OgdDialogs.dp(this, 12), OgdDialogs.dp(this, 6));
+        tv.setBackground(OgdDialogs.makePanelCardBg(this));
         return tv;
     }
 

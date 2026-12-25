@@ -65,18 +65,27 @@ final class OgdDialogs {
         return dialog;
     }
 
+    static GradientDrawable makePanelCardBg(Context ctx) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xbb11181a);
+        bg.setStroke(Math.max(1, dp(ctx, 1f)), 0x55aa9365);
+        bg.setCornerRadius(dp(ctx, 6f));
+        return bg;
+    }
+
     static void styleChoiceButton(Button btn, boolean selected) {
-        int r = dp(btn.getContext(), 3f);
-        int stroke = Math.max(1, dp(btn.getContext(), selected ? 1.5f : 1f));
+        Context ctx = btn.getContext();
+        int r = dp(ctx, 6f);
+        int stroke = Math.max(1, dp(ctx, selected ? 1.5f : 1f));
 
         GradientDrawable normal = new GradientDrawable();
-        normal.setColor(selected ? 0xff2f2515 : 0xff192222);
-        normal.setStroke(stroke, selected ? 0xffd7bd7b : 0xff635a44);
+        normal.setColor(selected ? 0xdd332514 : 0xbb141c1e);
+        normal.setStroke(stroke, selected ? 0xffd7bd7b : 0x66aa9365);
         normal.setCornerRadius(r);
 
         GradientDrawable focused = new GradientDrawable();
-        focused.setColor(selected ? 0xff46361c : 0xff263333);
-        focused.setStroke(Math.max(2, dp(btn.getContext(), 2f)), 0xffffe09a);
+        focused.setColor(selected ? 0xe646351c : 0xd9233032);
+        focused.setStroke(Math.max(2, dp(ctx, 2f)), 0xffffe09a);
         focused.setCornerRadius(r);
 
         StateListDrawable bg = new StateListDrawable();
@@ -85,19 +94,20 @@ final class OgdDialogs {
         bg.addState(new int[]{}, normal);
 
         btn.setBackground(bg);
-        btn.setTextColor(selected ? 0xfffff0cc : 0xffc9c0ae);
+        btn.setTextColor(selected ? 0xfffff0cc : 0xffdcd3c0);
         btn.setAllCaps(false);
         btn.setTextSize(12);
         btn.setSingleLine(true);
         btn.setGravity(Gravity.CENTER);
-        btn.setPadding(dp(btn.getContext(), 8), dp(btn.getContext(), 6),
-                dp(btn.getContext(), 8), dp(btn.getContext(), 6));
+        btn.setPadding(dp(ctx, 10), dp(ctx, 8), dp(ctx, 10), dp(ctx, 8));
+        btn.setMinHeight(dp(ctx, 42));
+        btn.setMinimumHeight(dp(ctx, 42));
         btn.setFocusable(true);
         btn.setFocusableInTouchMode(false);
     }
 
     static void styleActionButton(Button btn, boolean primary) {
-        int r = dp(btn.getContext(), 4f);
+        int r = dp(btn.getContext(), 6f);
         int stroke = Math.max(1, dp(btn.getContext(), 1.25f));
 
         GradientDrawable normal = new GradientDrawable();
@@ -242,8 +252,10 @@ final class OgdDialogs {
     static TextView sectionLabel(Context ctx, String text, int topMarginDp) {
         TextView tv = new TextView(ctx);
         tv.setText(text);
-        tv.setTextSize(13);
-        tv.setTextColor(0xffe5d3ad);
+        tv.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        tv.setTextSize(12.5f);
+        tv.setLetterSpacing(0.05f);
+        tv.setTextColor(0xffd7bd7b);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(ctx, topMarginDp);
