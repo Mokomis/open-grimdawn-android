@@ -181,6 +181,7 @@ public final class OgdSetupActivity extends Activity {
     private int wizardStep = STEP_EDITION;
     private OgdUpdateBadge updateBadge;
     private View homeUpdateDot;
+    private TextView homeUpdatePill;
     private TextView homeSettingsBtn;
     private Button homePrimaryBtn;
     private final Runnable updateDotPoll = new Runnable() {
@@ -533,6 +534,7 @@ public final class OgdSetupActivity extends Activity {
         stepStatusView = null;
         manageStatusView = null;
         homeUpdateDot = null;
+        homeUpdatePill = null;
         homeSettingsBtn = null;
         homePrimaryBtn = null;
 
@@ -574,9 +576,48 @@ public final class OgdSetupActivity extends Activity {
     }
 
     private void refreshHomeUpdateDot() {
-        if (homeUpdateDot == null || updateBadge == null) return;
+        if (updateBadge == null) return;
         String url = updateBadge.getDownloadUrl();
-        homeUpdateDot.setVisibility(url != null && !url.isEmpty() ? View.VISIBLE : View.GONE);
+        boolean hasUpdate = (url != null && !url.isEmpty());
+        if (homeUpdateDot != null) {
+            homeUpdateDot.setVisibility(hasUpdate ? View.VISIBLE : View.GONE);
+        }
+        if (homeUpdatePill != null) {
+            String status = updateBadge.getStatusText();
+            if (hasUpdate) {
+                homeUpdatePill.setText("Update Available");
+                homeUpdatePill.setTextColor(0xfffff0cc);
+                homeUpdatePill.setTypeface(Typeface.SERIF, Typeface.BOLD);
+                GradientDrawable normal = new GradientDrawable();
+                normal.setColor(0xdd3b2316);
+                normal.setStroke(Math.max(1, OgdDialogs.dp(this, 1f)), 0xffd7bd7b);
+                normal.setCornerRadius(OgdDialogs.dp(this, 14f));
+                GradientDrawable focused = new GradientDrawable();
+                focused.setColor(0xe6593520);
+                focused.setStroke(Math.max(2, OgdDialogs.dp(this, 1.5f)), 0xffffe09a);
+                focused.setCornerRadius(OgdDialogs.dp(this, 14f));
+                StateListDrawable bg = new StateListDrawable();
+                bg.addState(new int[]{android.R.attr.state_focused}, focused);
+                bg.addState(new int[]{android.R.attr.state_pressed}, focused);
+                bg.addState(new int[]{}, normal);
+                homeUpdatePill.setBackground(bg);
+                homeUpdatePill.setClickable(true);
+                homeUpdatePill.setFocusable(true);
+                homeUpdatePill.setOnClickListener(v -> updateBadge.openDownload());
+            } else {
+                homeUpdatePill.setText((status != null && !status.isEmpty()) ? status : "Checking...");
+                homeUpdatePill.setTextColor(0xff9f9786);
+                homeUpdatePill.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(0x88151b1d);
+                bg.setStroke(Math.max(1, OgdDialogs.dp(this, 1f)), 0x44aa9365);
+                bg.setCornerRadius(OgdDialogs.dp(this, 14f));
+                homeUpdatePill.setBackground(bg);
+                homeUpdatePill.setClickable(false);
+                homeUpdatePill.setFocusable(false);
+                homeUpdatePill.setOnClickListener(null);
+            }
+        }
     }
 
     private String getAppVersionName() {
@@ -674,9 +715,26 @@ public final class OgdSetupActivity extends Activity {
         verText.setTextColor(0xffe5c98b);
         verText.setTypeface(Typeface.SERIF);
         verText.setLetterSpacing(0.06f);
-        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         vlp.leftMargin = OgdDialogs.dp(this, 8);
         topBar.addView(verText, vlp);
+
+        homeUpdatePill = new TextView(this);
+        homeUpdatePill.setTextSize(11.5f);
+        homeUpdatePill.setGravity(Gravity.CENTER);
+        homeUpdatePill.setSingleLine(true);
+        homeUpdatePill.setPadding(OgdDialogs.dp(this, 12), OgdDialogs.dp(this, 5),
+                OgdDialogs.dp(this, 12), OgdDialogs.dp(this, 5));
+        homeUpdatePill.setFocusableInTouchMode(false);
+        LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        upLp.leftMargin = OgdDialogs.dp(this, 10);
+        topBar.addView(homeUpdatePill, upLp);
+        refreshHomeUpdateDot();
+
+        View topSpacer = new View(this);
+        topBar.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         /* Segmented GOG | STEAM switcher */
         LinearLayout pill = new LinearLayout(this);

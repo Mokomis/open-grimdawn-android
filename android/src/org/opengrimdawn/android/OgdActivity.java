@@ -41,7 +41,6 @@ public class OgdActivity extends NativeActivity {
         return OgdActivity.class;
     }
     private final Handler launchClearHandler = new Handler(Looper.getMainLooper());
-    private OgdUpdateBadge updateBadge;
     private volatile String pendingTextInput = null;
     private AlertDialog textPrompt;
     private final AtomicBoolean driverDownloading = new AtomicBoolean(false);
@@ -52,13 +51,11 @@ public class OgdActivity extends NativeActivity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyImmersiveMode();
-        updateBadge = OgdUpdateBadge.createHeadless(this);
     }
 
     @Override
     protected void onDestroy() {
         if (textPrompt != null && textPrompt.isShowing()) textPrompt.dismiss();
-        if (updateBadge != null) updateBadge.destroy();
         super.onDestroy();
     }
 
@@ -75,11 +72,11 @@ public class OgdActivity extends NativeActivity {
     }
 
     public String getUpdateStatusText() {
-        return updateBadge != null ? updateBadge.getStatusText() : "";
+        return "";
     }
 
     public String getUpdateDownloadUrl() {
-        return updateBadge != null ? updateBadge.getDownloadUrl() : "";
+        return "";
     }
 
     public String getSelectedDriverDir() {

@@ -66,6 +66,13 @@ final class OgdUpdateBadge {
         return downloadUrl;
     }
 
+    void openDownload() {
+        if (download == null && downloadUrl != null && !downloadUrl.isEmpty()) {
+            download = Uri.parse(downloadUrl);
+        }
+        open();
+    }
+
     void destroy() {
     }
 
@@ -77,17 +84,17 @@ final class OgdUpdateBadge {
         action.setText(text);
         styleButton(action, highlight);
         action.setPadding(dp(12), 0, dp(12), 0);
-        action.setMinHeight(dp(34));
-        action.setMinimumHeight(dp(34));
+        action.setMinHeight(dp(42));
+        action.setMinimumHeight(dp(42));
         return action;
     }
 
     private void styleButton(Button action, boolean highlight) {
-        action.setTextColor(highlight ? 0xfffff0cc : 0xffc9c0ae);
+        action.setTextColor(highlight ? 0xfffff0cc : 0xffdcd3c0);
         GradientDrawable border = new GradientDrawable();
-        border.setColor(highlight ? 0xf03b2316 : 0xe5121919);
-        border.setStroke(dp(1), highlight ? 0xffd7bd7b : 0xff7c6d4e);
-        border.setCornerRadius(dp(4));
+        border.setColor(highlight ? 0xdd3b2316 : 0xbb141c1e);
+        border.setStroke(dp(1), highlight ? 0xffd7bd7b : 0x66aa9365);
+        border.setCornerRadius(dp(6));
         action.setBackground(border);
     }
 
