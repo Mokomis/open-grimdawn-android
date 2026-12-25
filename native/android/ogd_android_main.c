@@ -2316,16 +2316,15 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
             float hx = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HAT_X, 0);
             float hy = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HAT_Y, 0);
 
+            if (ogd_imgui_is_open()) {
+                ogd_imgui_on_axis(lx, ly, hx, hy);
+                return 1;
+            }
             if (atomic_load_explicit(&g_vmouse_on, memory_order_acquire)) {
                 float sx = (lx * lx + ly * ly) >= (rx * rx + ry * ry) ? lx : rx;
                 float sy = (lx * lx + ly * ly) >= (rx * rx + ry * ry) ? ly : ry;
                 g_vmouse_vx = vmouse_shape_axis(sx);
                 g_vmouse_vy = vmouse_shape_axis(sy);
-                return 1;
-            }
-
-            if (ogd_imgui_is_open()) {
-                ogd_imgui_on_axis(lx, ly, hx, hy);
                 return 1;
             }
             if (g_text_prompt_open) {
@@ -2552,6 +2551,11 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
                     g_pad_rt = 0u;
                     ogd_push_pad();
                     ogd_imgui_toggle();
+                    if (ogd_imgui_is_open()) {
+                        atomic_store_explicit(&g_vmouse_on, 0, memory_order_release);
+                        g_vmouse_vx = 0.0f;
+                        g_vmouse_vy = 0.0f;
+                    }
                     return 1;
                 }
                 if (!down && !s_r3_held) {
@@ -2571,6 +2575,11 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
                     g_pad_rt = 0u;
                     ogd_push_pad();
                     ogd_imgui_toggle();
+                    if (ogd_imgui_is_open()) {
+                        atomic_store_explicit(&g_vmouse_on, 0, memory_order_release);
+                        g_vmouse_vx = 0.0f;
+                        g_vmouse_vy = 0.0f;
+                    }
                     return 1;
                 }
                 if (s_l3r3_latched) {
@@ -2652,19 +2661,15 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
             }
         }
 
-        if (atomic_load_explicit(&g_vmouse_on, memory_order_acquire)) {
+        if (atomic_load_explicit(&g_vmouse_on, memory_order_acquire) && !ogd_imgui_is_open()) {
             if (code == AKEYCODE_BUTTON_A) {
                 g_vmouse_btn_l = down ? 1 : 0;
-                if (ogd_imgui_is_open()) {
-                    ogd_imgui_on_mouse(g_vmouse_x, g_vmouse_y, 1, down ? 1 : 0);
-                } else {
-                    int gx = (int)g_vmouse_x, gy = (int)g_vmouse_y;
-                    ogd_surface_to_game((int)g_vmouse_x, (int)g_vmouse_y, &gx, &gy);
-                    rt_android_mouse_button(0, down ? 1 : 0, gx, gy);
-                }
+                int gx = (int)g_vmouse_x, gy = (int)g_vmouse_y;
+                ogd_surface_to_game((int)g_vmouse_x, (int)g_vmouse_y, &gx, &gy);
+                rt_android_mouse_button(0, down ? 1 : 0, gx, gy);
                 return 1;
             }
-            if (code == AKEYCODE_BUTTON_X && !ogd_imgui_is_open()) {
+            if (code == AKEYCODE_BUTTON_X) {
                 g_vmouse_btn_r = down ? 1 : 0;
                 int gx = (int)g_vmouse_x, gy = (int)g_vmouse_y;
                 ogd_surface_to_game((int)g_vmouse_x, (int)g_vmouse_y, &gx, &gy);

@@ -501,19 +501,14 @@ void drain_events_locked() {
                 break;
             }
             case QueuedEvent::AXIS: {
-                const float dz = 0.25f;
+                const float dz = 0.45f;
                 float lx = ev.x;
                 float ly = ev.y;
-                io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickLeft,  lx < -dz, lx < -dz ? fminf(1.0f, (-lx - dz) / (1.0f - dz)) : 0.0f);
-                io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickRight, lx >  dz, lx >  dz ? fminf(1.0f, ( lx - dz) / (1.0f - dz)) : 0.0f);
-                io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickUp,    ly < -dz, ly < -dz ? fminf(1.0f, (-ly - dz) / (1.0f - dz)) : 0.0f);
-                io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickDown,  ly >  dz, ly >  dz ? fminf(1.0f, ( ly - dz) / (1.0f - dz)) : 0.0f);
-
                 uint8_t hat = 0;
-                if (ev.hx < -0.5f) hat |= 1u;
-                if (ev.hx >  0.5f) hat |= 2u;
-                if (ev.hy < -0.5f) hat |= 4u;
-                if (ev.hy >  0.5f) hat |= 8u;
+                if (ev.hx < -0.5f || lx < -dz) hat |= 1u;
+                if (ev.hx >  0.5f || lx >  dz) hat |= 2u;
+                if (ev.hy < -0.5f || ly < -dz) hat |= 4u;
+                if (ev.hy >  0.5f || ly >  dz) hat |= 8u;
                 uint8_t changed = hat ^ g_prev_hat;
                 if (changed & 1u) io.AddKeyEvent(ImGuiKey_GamepadDpadLeft,  (hat & 1u) != 0);
                 if (changed & 2u) io.AddKeyEvent(ImGuiKey_GamepadDpadRight, (hat & 2u) != 0);
