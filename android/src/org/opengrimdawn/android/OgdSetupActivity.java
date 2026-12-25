@@ -162,6 +162,8 @@ public final class OgdSetupActivity extends Activity {
     private File selectedRoot;
 
     private LinearLayout rootPanel;
+    private ImageView heroBgView;
+    private View heroScrimView;
     private LinearLayout stepContainer;
     private LinearLayout footerRow;
     private TextView headerTitleView;
@@ -481,9 +483,26 @@ public final class OgdSetupActivity extends Activity {
     }
 
     private void buildShellLayout() {
+        FrameLayout shellFrame = new FrameLayout(this);
+        shellFrame.setBackground(OgdDialogs.makeLauncherBackdrop());
+
+        heroBgView = new ImageView(this);
+        heroBgView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        int heroId = getResources().getIdentifier("ogd_launcher_hero", "drawable", getPackageName());
+        if (heroId != 0) {
+            heroBgView.setImageResource(heroId);
+        }
+        shellFrame.addView(heroBgView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        heroScrimView = new View(this);
+        shellFrame.addView(heroScrimView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         rootPanel = new LinearLayout(this);
         rootPanel.setOrientation(LinearLayout.VERTICAL);
-        rootPanel.setBackground(OgdDialogs.makeLauncherBackdrop());
+        shellFrame.addView(rootPanel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         headerTitleView = new TextView(this);
         headerSubView = new TextView(this);
@@ -492,7 +511,7 @@ public final class OgdSetupActivity extends Activity {
         footerRow = new LinearLayout(this);
         footerRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        setContentView(rootPanel, new ViewGroup.LayoutParams(
+        setContentView(shellFrame, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
@@ -521,19 +540,41 @@ public final class OgdSetupActivity extends Activity {
         int padY = OgdDialogs.dp(this, 14);
         rootPanel.setPadding(padX, padY, padX, padY);
 
+        boolean wide = getResources().getConfiguration().screenWidthDp > getResources().getConfiguration().screenHeightDp;
         if (currentPage == PAGE_HOME) {
+            heroBgView.setVisibility(View.VISIBLE);
+            heroScrimView.setVisibility(View.VISIBLE);
+            GradientDrawable scrim = wide
+                    ? new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                            new int[]{0xf20a0e10, 0xd40a0e10, 0x400a0e10, 0x0c0a0e10})
+                    : new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                            new int[]{0xf50a0e10, 0xcc0a0e10, 0x350a0e10, 0x150a0e10});
+            heroScrimView.setBackground(scrim);
+            rootPanel.setBackground(null);
             wizardMode = false;
             renderLauncherHome();
         } else if (currentPage == PAGE_INSTALL) {
+            heroBgView.setVisibility(View.GONE);
+            heroScrimView.setVisibility(View.GONE);
+            rootPanel.setBackground(OgdDialogs.makeLauncherBackdrop());
             wizardMode = true;
             renderOneScreenInstall();
         } else if (currentPage == PAGE_MODS) {
+            heroBgView.setVisibility(View.GONE);
+            heroScrimView.setVisibility(View.GONE);
+            rootPanel.setBackground(OgdDialogs.makeLauncherBackdrop());
             wizardMode = false;
             renderModsPage();
         } else if (currentPage == PAGE_SAVES) {
+            heroBgView.setVisibility(View.GONE);
+            heroScrimView.setVisibility(View.GONE);
+            rootPanel.setBackground(OgdDialogs.makeLauncherBackdrop());
             wizardMode = false;
             renderSavesPage();
         } else {
+            heroBgView.setVisibility(View.GONE);
+            heroScrimView.setVisibility(View.GONE);
+            rootPanel.setBackground(OgdDialogs.makeLauncherBackdrop());
             wizardMode = false;
             renderSettingsPage();
         }
@@ -616,6 +657,14 @@ public final class OgdSetupActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, OgdDialogs.dp(this, 48)));
 
         ImageView crest = new ImageView(this);
+        GradientDrawable crestBg = new GradientDrawable();
+        crestBg.setShape(GradientDrawable.OVAL);
+        crestBg.setColor(0xcc111719);
+        crestBg.setStroke(Math.max(1, OgdDialogs.dp(this, 1f)), 0x66aa9365);
+        crest.setBackground(crestBg);
+        crest.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
+        crest.setClipToOutline(true);
+        crest.setScaleType(ImageView.ScaleType.CENTER_CROP);
         int fgId = getResources().getIdentifier("ic_launcher_foreground", "mipmap", getPackageName());
         if (fgId != 0) {
             crest.setImageResource(fgId);
@@ -1183,7 +1232,7 @@ public final class OgdSetupActivity extends Activity {
         storageRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams srp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        srp.topMargin = OgdDialogs.dp(this, 6);
+        srp.topMargin = OgdDialogs.dp(this, 4);
         stepContainer.addView(storageRow, srp);
         String selPath = selectedRoot != null ? selectedRoot.getAbsolutePath() : "";
         boolean hasSd = false;
@@ -1232,12 +1281,12 @@ public final class OgdSetupActivity extends Activity {
 
         /* Driver */
         if (gpuInfo != null && !gpuInfo.isAdreno) {
-            stepContainer.addView(OgdDialogs.sectionLabel(this, "GPU Compatibility (Mali / System Vulkan)", 12));
+            stepContainer.addView(OgdDialogs.sectionLabel(this, "GPU Compatibility (Mali / System Vulkan)", 8));
             LinearLayout maliRow = new LinearLayout(this);
             maliRow.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            dlp.topMargin = OgdDialogs.dp(this, 6);
+            dlp.topMargin = OgdDialogs.dp(this, 4);
             stepContainer.addView(maliRow, dlp);
 
             manageDriverView = new TextView(this);
@@ -1268,12 +1317,12 @@ public final class OgdSetupActivity extends Activity {
             sbl.leftMargin = gap;
             maliRow.addView(safeBtn, sbl);
 
-            stepContainer.addView(OgdDialogs.sectionLabel(this, "Custom Local Vulkan Driver (e.g. RADV Exynos)", 10));
+            stepContainer.addView(OgdDialogs.sectionLabel(this, "Custom Local Vulkan Driver (e.g. RADV Exynos)", 6));
             LinearLayout drvRow = new LinearLayout(this);
             drvRow.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams cdlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            cdlp.topMargin = OgdDialogs.dp(this, 6);
+            cdlp.topMargin = OgdDialogs.dp(this, 4);
             stepContainer.addView(drvRow, cdlp);
 
             TextView drvNameView = new TextView(this);
@@ -1303,12 +1352,12 @@ public final class OgdSetupActivity extends Activity {
             idl.leftMargin = gap;
             drvRow.addView(impDrvBtn, idl);
         } else {
-            stepContainer.addView(OgdDialogs.sectionLabel(this, "GPU Driver (Adreno / Turnip)", 12));
+            stepContainer.addView(OgdDialogs.sectionLabel(this, "GPU Driver (Adreno / Turnip)", 8));
             LinearLayout drvRow = new LinearLayout(this);
             drvRow.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            dlp.topMargin = OgdDialogs.dp(this, 6);
+            dlp.topMargin = OgdDialogs.dp(this, 4);
             stepContainer.addView(drvRow, dlp);
 
             manageDriverView = new TextView(this);
@@ -1349,7 +1398,7 @@ public final class OgdSetupActivity extends Activity {
         }
 
         /* UI Scale */
-        stepContainer.addView(OgdDialogs.sectionLabel(this, "In-Game UI Scale (1080p Handhelds)", 12));
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "In-Game UI Scale (1080p Handhelds)", 8));
         String curScale = readUiScaleSetting(selectedRoot);
         addUiScaleButtons(stepContainer, curScale, scale -> {
             try {
@@ -1367,12 +1416,12 @@ public final class OgdSetupActivity extends Activity {
         });
 
         /* Diagnostics & Updates */
-        stepContainer.addView(OgdDialogs.sectionLabel(this, "Diagnostics & Updates", 12));
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Diagnostics & Updates", 8));
         LinearLayout diagRow = new LinearLayout(this);
         diagRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams dglp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dglp.topMargin = OgdDialogs.dp(this, 6);
+        dglp.topMargin = OgdDialogs.dp(this, 4);
         stepContainer.addView(diagRow, dglp);
 
         Button crashBtn = new Button(this);
@@ -2349,12 +2398,12 @@ public final class OgdSetupActivity extends Activity {
             sbl.leftMargin = gap;
             maliRow.addView(safeBtn, sbl);
 
-            stepContainer.addView(OgdDialogs.sectionLabel(this, "Custom Local Vulkan Driver (e.g. RADV Exynos)", 10));
+            stepContainer.addView(OgdDialogs.sectionLabel(this, "Custom Local Vulkan Driver (e.g. RADV Exynos)", 6));
             LinearLayout drvRow = new LinearLayout(this);
             drvRow.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams cdlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            cdlp.topMargin = OgdDialogs.dp(this, 6);
+            cdlp.topMargin = OgdDialogs.dp(this, 4);
             stepContainer.addView(drvRow, cdlp);
 
             TextView drvNameView = new TextView(this);
