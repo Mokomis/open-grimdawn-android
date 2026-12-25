@@ -182,6 +182,7 @@ public final class OgdSetupActivity extends Activity {
     private OgdUpdateBadge updateBadge;
     private View homeUpdateDot;
     private TextView homeUpdatePill;
+    private android.animation.ObjectAnimator homeUpdatePulse;
     private TextView homeSettingsBtn;
     private Button homePrimaryBtn;
     private final Runnable updateDotPoll = new Runnable() {
@@ -396,6 +397,7 @@ public final class OgdSetupActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         mainHandler.removeCallbacks(updateDotPoll);
+        stopHomeUpdatePulse();
         if (updateBadge != null) updateBadge.destroy();
         executor.shutdownNow();
     }
@@ -534,6 +536,7 @@ public final class OgdSetupActivity extends Activity {
         stepStatusView = null;
         manageStatusView = null;
         homeUpdateDot = null;
+        stopHomeUpdatePulse();
         homeUpdatePill = null;
         homeSettingsBtn = null;
         homePrimaryBtn = null;
@@ -575,7 +578,15 @@ public final class OgdSetupActivity extends Activity {
         }
     }
 
+    private void stopHomeUpdatePulse() {
+        if (homeUpdatePulse != null) {
+            homeUpdatePulse.cancel();
+            homeUpdatePulse = null;
+        }
+    }
+
     private void refreshHomeUpdateDot() {
+        stopHomeUpdatePulse();
         if (updateBadge == null) return;
         String url = updateBadge.getDownloadUrl();
         boolean hasUpdate = (url != null && !url.isEmpty());
@@ -585,16 +596,18 @@ public final class OgdSetupActivity extends Activity {
         if (homeUpdatePill != null) {
             String status = updateBadge.getStatusText();
             if (hasUpdate) {
-                homeUpdatePill.setText("Update Available");
-                homeUpdatePill.setTextColor(0xfffff0cc);
+                homeUpdatePill.setText("\u25cf Update Available");
+                homeUpdatePill.setTextColor(0xfffff4d1);
                 homeUpdatePill.setTypeface(Typeface.SERIF, Typeface.BOLD);
+                homeUpdatePill.setShadowLayer(OgdDialogs.dp(this, 4f), 0f, 0f, 0xccffd97d);
+                homeUpdatePill.setElevation(OgdDialogs.dp(this, 6f));
                 GradientDrawable normal = new GradientDrawable();
-                normal.setColor(0xdd3b2316);
-                normal.setStroke(Math.max(1, OgdDialogs.dp(this, 1f)), 0xffd7bd7b);
+                normal.setColor(0xee4c2d14);
+                normal.setStroke(Math.max(2, OgdDialogs.dp(this, 1.5f)), 0xffffdf8a);
                 normal.setCornerRadius(OgdDialogs.dp(this, 14f));
                 GradientDrawable focused = new GradientDrawable();
-                focused.setColor(0xe6593520);
-                focused.setStroke(Math.max(2, OgdDialogs.dp(this, 1.5f)), 0xffffe09a);
+                focused.setColor(0xf5693e1b);
+                focused.setStroke(Math.max(2, OgdDialogs.dp(this, 2f)), 0xfffff0b8);
                 focused.setCornerRadius(OgdDialogs.dp(this, 14f));
                 StateListDrawable bg = new StateListDrawable();
                 bg.addState(new int[]{android.R.attr.state_focused}, focused);
@@ -604,7 +617,16 @@ public final class OgdSetupActivity extends Activity {
                 homeUpdatePill.setClickable(true);
                 homeUpdatePill.setFocusable(true);
                 homeUpdatePill.setOnClickListener(v -> updateBadge.openDownload());
+                homeUpdatePulse = android.animation.ObjectAnimator.ofFloat(homeUpdatePill, "alpha", 1.0f, 0.45f);
+                homeUpdatePulse.setDuration(1100);
+                homeUpdatePulse.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+                homeUpdatePulse.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+                homeUpdatePulse.setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator());
+                homeUpdatePulse.start();
             } else {
+                homeUpdatePill.setAlpha(1.0f);
+                homeUpdatePill.setElevation(0f);
+                homeUpdatePill.setShadowLayer(0f, 0f, 0f, 0);
                 homeUpdatePill.setText((status != null && !status.isEmpty()) ? status : "Checking...");
                 homeUpdatePill.setTextColor(0xff9f9786);
                 homeUpdatePill.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
