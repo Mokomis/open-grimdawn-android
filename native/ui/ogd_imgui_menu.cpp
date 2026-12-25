@@ -83,6 +83,7 @@ struct QueuedEvent {
 constexpr int kMaxEvents = 128;
 
 struct MenuSettings {
+    int render_res = 0;     /* 0=native, 1=83% (~900p), 2=67% (~720p) */
     int upscaler = 0;       /* 0=none, 1=sgsr, 2=fsr1, 3=sgsr2 */
     int scale_3d = 0;       /* 0=100%, 1=83%, 2=67%, 3=50% */
     int dynamic_res = 0;    /* 0/1 */
@@ -151,6 +152,7 @@ int g_event_count = 0;
 
 MenuSettings g_cfg;
 bool g_cfg_loaded = false;
+int g_boot_render_res = -1;
 Telemetry g_stats;
 ImFont *g_fonts[5] = {};
 
@@ -186,6 +188,96 @@ void build_data_file_path(const char *rel, char *out, size_t cap) {
     }
 }
 
+void compute_target_res(int mode, int fb_w, int fb_h, int *out_w, int *out_h) {
+    int base_w = (fb_w > 0) ? fb_w : 1920;
+    int base_h = (fb_h > 0) ? fb_h : 1080;
+    int w = base_w;
+    int h = base_h;
+    if (mode == 1) {
+        w = (base_w * 5 / 6) & ~1;
+        h = (base_h * 5 / 6) & ~1;
+        if (w < 960) w = 960;
+        if (h < 540) h = 540;
+    } else if (mode == 2) {
+        w = (base_w * 2 / 3) & ~1;
+        h = (base_h * 2 / 3) & ~1;
+        if (w < 800) w = 800;
+        if (h < 450) h = 450;
+    }
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+}
+
+void write_options_txt_resolution(int mode) {
+    int tw = 1920, th = 1080;
+    compute_target_res(mode, g_fb_w, g_fb_h, &tw, &th);
+    char path[640];
+    char tmp[660];
+    build_data_file_path("Users/GrimDawn/Documents/My Games/Grim Dawn/Settings/options.txt",
+                         path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return;
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return;
+    }
+    long len = ftell(fp);
+    if (len < 0 || len > 1048576 || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return;
+    }
+    char *buf = (char *)malloc((size_t)len + 1u);
+    if (!buf) {
+        fclose(fp);
+        return;
+    }
+    size_t n = fread(buf, 1, (size_t)len, fp);
+    buf[n] = '\0';
+    fclose(fp);
+
+    FILE *out = fopen(tmp, "wb");
+    if (!out) {
+        free(buf);
+        return;
+    }
+    bool replaced = false;
+    char *cur = buf;
+    while (*cur) {
+        char *eol = strchr(cur, '\n');
+        size_t line_len = eol ? (size_t)(eol - cur) : strlen(cur);
+        int had_cr = (line_len > 0 && cur[line_len - 1] == '\r');
+        size_t text_len = had_cr ? (line_len - 1) : line_len;
+        char *eq = (char *)memchr(cur, '=', text_len);
+        bool is_res = false;
+        if (eq) {
+            const char *ks = cur;
+            while (ks < eq && isspace((unsigned char)*ks)) ++ks;
+            const char *ke = eq;
+            while (ke > ks && isspace((unsigned char)ke[-1])) --ke;
+            if ((size_t)(ke - ks) == 10u && strncasecmp(ks, "resolution", 10u) == 0) {
+                is_res = true;
+            }
+        }
+        if (is_res) {
+            fprintf(out, "resolution                = %d %d%s\n", tw, th, had_cr ? "\r" : "");
+            replaced = true;
+        } else {
+            fwrite(cur, 1, text_len, out);
+            fputs(had_cr ? "\r\n" : "\n", out);
+        }
+        if (!eol) break;
+        cur = eol + 1;
+    }
+    if (!replaced) {
+        fprintf(out, "resolution                = %d %d\n", tw, th);
+    }
+    fclose(out);
+    free(buf);
+    rename(tmp, path);
+}
+
 bool file_exists(const char *rel) {
     char path[512];
     build_data_file_path(rel, path, sizeof(path));
@@ -215,7 +307,10 @@ void load_settings_from_ini() {
             *eq = '\0';
             char *k = trim_str(p);
             char *v = trim_str(eq + 1);
-            if (!strcasecmp(k, "upscaler")) {
+            if (!strcasecmp(k, "render_res")) {
+                cfg.render_res = atoi(v);
+                if (cfg.render_res < 0 || cfg.render_res > 2) cfg.render_res = 0;
+            } else if (!strcasecmp(k, "upscaler")) {
                 if (!strcasecmp(v, "sgsr") || !strcasecmp(v, "sgsr1")) cfg.upscaler = 1;
                 else if (!strcasecmp(v, "fsr") || !strcasecmp(v, "fsr1")) cfg.upscaler = 2;
                 else if (!strcasecmp(v, "sgsr2")) cfg.upscaler = 3;
@@ -326,6 +421,7 @@ void load_settings_from_ini() {
     if (ogd_rumble_set_mode) ogd_rumble_set_mode(cfg.rumble_mode);
     if (ogd_rumble_set_strength) ogd_rumble_set_strength(cfg.rumble_strength);
     g_cfg = cfg;
+    if (g_boot_render_res < 0) g_boot_render_res = cfg.render_res;
     g_cfg_loaded = true;
 }
 
@@ -343,6 +439,7 @@ void save_settings_to_ini() {
     if (!f) f = fopen(path, "w");
     if (f) {
         fprintf(f, "# OpenGrimDawn Android configuration\n");
+        fprintf(f, "render_res = %d\n", g_cfg.render_res);
         fprintf(f, "upscaler = %s\n", up_name);
         fprintf(f, "3d_scale = 0\n");
         fprintf(f, "dynamic_res = 0\n");
@@ -793,9 +890,13 @@ void draw_display_graphics_section() {
     bool changed = false;
     float ctrl_w = fminf(520.0f, ImGui::GetContentRegionAvail().x * 0.60f);
 
-    draw_section_heading("Quick Presets");
-    if (ImGui::Button("Low (Budget)", ImVec2(190.0f, 38.0f))) {
-        g_cfg.upscaler = 0;
+    draw_section_heading("Quick Profiles");
+    float half_w = fminf(280.0f, (ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f);
+    if (half_w < 140.0f) half_w = 140.0f;
+
+    if (ImGui::Button("Low (30 FPS / Mali)", ImVec2(half_w, 38.0f))) {
+        g_cfg.render_res = 2;
+        g_cfg.upscaler = 1;
         g_cfg.scale_3d = 0;
         g_cfg.dynamic_res = 0;
         g_cfg.oled_mode = 0;
@@ -807,14 +908,33 @@ void draw_display_graphics_section() {
         g_cfg.fps_cap = 30;
         g_cfg.present_mode = 0;
         g_cfg.sw_bc_half_res = 1;
+        write_options_txt_resolution(g_cfg.render_res);
         changed = true;
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Medium (Balanced)", ImVec2(230.0f, 38.0f))) {
-        g_cfg.upscaler = 0;
+    ImGui::SameLine(0.0f, 8.0f);
+    if (ImGui::Button("Battery (40 FPS)", ImVec2(half_w, 38.0f))) {
+        g_cfg.render_res = 2;
+        g_cfg.upscaler = 1;
         g_cfg.scale_3d = 0;
         g_cfg.dynamic_res = 0;
         g_cfg.oled_mode = 0;
+        g_cfg.af_mode = 0;
+        g_cfg.cas_sharpness = 0.20f;
+        g_cfg.edge_aa = 0;
+        g_cfg.bloom_strength = 0.0f;
+        g_cfg.shadow_2x = 0;
+        g_cfg.fps_cap = 40;
+        g_cfg.present_mode = 0;
+        g_cfg.sw_bc_half_res = 0;
+        write_options_txt_resolution(g_cfg.render_res);
+        changed = true;
+    }
+    if (ImGui::Button("Balanced (60 FPS)", ImVec2(half_w, 38.0f))) {
+        g_cfg.render_res = 0;
+        g_cfg.upscaler = 0;
+        g_cfg.scale_3d = 0;
+        g_cfg.dynamic_res = 0;
+        g_cfg.oled_mode = 1;
         g_cfg.af_mode = 1;
         g_cfg.cas_sharpness = 0.25f;
         g_cfg.edge_aa = 0;
@@ -823,10 +943,12 @@ void draw_display_graphics_section() {
         g_cfg.fps_cap = 60;
         g_cfg.present_mode = 0;
         g_cfg.sw_bc_half_res = 0;
+        write_options_txt_resolution(g_cfg.render_res);
         changed = true;
     }
-    ImGui::SameLine();
-    if (ImGui::Button("High (Flagship)", ImVec2(205.0f, 38.0f))) {
+    ImGui::SameLine(0.0f, 8.0f);
+    if (ImGui::Button("Max (120 Hz)", ImVec2(half_w, 38.0f))) {
+        g_cfg.render_res = 0;
         g_cfg.upscaler = 0;
         g_cfg.scale_3d = 0;
         g_cfg.dynamic_res = 0;
@@ -839,6 +961,7 @@ void draw_display_graphics_section() {
         g_cfg.fps_cap = 0;
         g_cfg.present_mode = 0;
         g_cfg.sw_bc_half_res = 0;
+        write_options_txt_resolution(g_cfg.render_res);
         changed = true;
     }
 
@@ -858,6 +981,35 @@ void draw_display_graphics_section() {
     ImGui::TextDisabled("Menu updates live; restart game to apply to all in-game text.");
 
     draw_section_heading("Upscaling & Image", true);
+    int r0w, r0h, r1w, r1h, r2w, r2h;
+    compute_target_res(0, g_fb_w, g_fb_h, &r0w, &r0h);
+    compute_target_res(1, g_fb_w, g_fb_h, &r1w, &r1h);
+    compute_target_res(2, g_fb_w, g_fb_h, &r2w, &r2h);
+    char r0_lbl[48], r1_lbl[48], r2_lbl[48];
+    snprintf(r0_lbl, sizeof(r0_lbl), "Native (%dx%d)", r0w, r0h);
+    snprintf(r1_lbl, sizeof(r1_lbl), "83%% (%dx%d)", r1w, r1h);
+    snprintf(r2_lbl, sizeof(r2_lbl), "67%% (%dx%d)", r2w, r2h);
+    const char *kRenderRes[] = { r0_lbl, r1_lbl, r2_lbl };
+    if (g_cfg.render_res < 0 || g_cfg.render_res > 2) g_cfg.render_res = 0;
+    ImGui::SetNextItemWidth(ctrl_w);
+    if (ImGui::Combo("Render Resolution", &g_cfg.render_res, kRenderRes, 3)) {
+        if (g_cfg.render_res > 0 && g_cfg.upscaler == 0) {
+            g_cfg.upscaler = 1;
+        } else if (g_cfg.render_res == 0) {
+            g_cfg.upscaler = 0;
+        }
+        write_options_txt_resolution(g_cfg.render_res);
+        changed = true;
+    }
+    if (g_boot_render_res >= 0 && g_cfg.render_res != g_boot_render_res) {
+        ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.40f, 1.0f),
+                           "Restart required to apply new render resolution.");
+        if (ImGui::Button("Apply Resolution & Restart", ImVec2(ctrl_w, 36.0f))) {
+            save_settings_to_ini();
+            if (ogd_android_restart_game) ogd_android_restart_game();
+        }
+    }
+
     static const char *const kUpscalers[] = {
         "None (Native)",
         "SGSR v1 (Spatial)",
@@ -867,7 +1019,7 @@ void draw_display_graphics_section() {
     if (g_cfg.upscaler < 0 || g_cfg.upscaler > 3) g_cfg.upscaler = 0;
     ImGui::SetNextItemWidth(ctrl_w);
     if (ImGui::Combo("Upscaler", &g_cfg.upscaler, kUpscalers, 4)) changed = true;
-    ImGui::TextDisabled("Active when in-game resolution is below display resolution (e.g. 720p).");
+    ImGui::TextDisabled("Pairs automatically when Render Resolution is below Native.");
 
     static const char *const kOled[] = {
         "Off (Original Gamma)",
