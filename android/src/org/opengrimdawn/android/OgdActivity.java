@@ -54,9 +54,23 @@ public class OgdActivity extends NativeActivity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        triggerAutoSaveBackup();
+    }
+
+    @Override
     protected void onDestroy() {
+        triggerAutoSaveBackup();
         if (textPrompt != null && textPrompt.isShowing()) textPrompt.dismiss();
         super.onDestroy();
+    }
+
+    private void triggerAutoSaveBackup() {
+        if (!OgdSaveBackupManager.isEnabled(this)) return;
+        File root = OgdSetupActivity.resolveGameRoot(this, null);
+        String edition = (this instanceof OgdSteamActivity) ? "steam" : "gog";
+        OgdSaveBackupManager.backupAsync(getApplicationContext(), root, edition, false, null);
     }
 
     @Override

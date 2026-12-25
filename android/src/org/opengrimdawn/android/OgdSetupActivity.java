@@ -69,6 +69,7 @@ public final class OgdSetupActivity extends Activity {
     private static final int REQ_MANAGE_IMPORT_TREE = 108;
     private static final int REQ_INSTALL_RAINBOW_ZIP = 109;
     private static final int REQ_INSTALL_MOD_ZIP = 110;
+    private static final int REQ_SET_AUTO_BACKUP_DIR = 112;
 
     private static final String DIR_MIME = DocumentsContract.Document.MIME_TYPE_DIR;
     private static final String SAVE_REL_PATH = "Users/GrimDawn/Documents/My Games/Grim Dawn/save";
@@ -387,10 +388,19 @@ public final class OgdSetupActivity extends Activity {
         wizardMode = false;
         currentPage = (startWizard && !isBaseInstalled(selectedRoot)) ? PAGE_INSTALL : PAGE_HOME;
         updateBadge = OgdUpdateBadge.createHeadless(this);
+        OgdUpdateBadge.cleanupStaleApks(this);
 
         buildShellLayout();
         renderUi();
         mainHandler.postDelayed(updateDotPoll, 700);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (updateBadge != null) {
+            updateBadge.maybeResumePendingInstall();
+        }
     }
 
     @Override
@@ -1281,6 +1291,57 @@ public final class OgdSetupActivity extends Activity {
         LinearLayout.LayoutParams islp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         islp.leftMargin = gap;
         saveRow.addView(importSavesBtn, islp);
+
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Auto-Backup Saves", 10));
+        TextView autoBackupInfo = makeInfoCard(OgdSaveBackupManager.getSummary(this));
+        LinearLayout.LayoutParams abInfoLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        abInfoLp.topMargin = OgdDialogs.dp(this, 4);
+        stepContainer.addView(autoBackupInfo, abInfoLp);
+
+        boolean autoBackupOn = OgdSaveBackupManager.isEnabled(this);
+        LinearLayout abRow = new LinearLayout(this);
+        abRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams abRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        abRowLp.topMargin = OgdDialogs.dp(this, 6);
+        stepContainer.addView(abRow, abRowLp);
+
+        Button setBackupBtn = new Button(this);
+        setBackupBtn.setText(autoBackupOn ? "Change Folder" : "Set Backup Folder");
+        OgdDialogs.styleChoiceButton(setBackupBtn, autoBackupOn);
+        setBackupBtn.setEnabled(!busy);
+        setBackupBtn.setOnClickListener(v -> openTreePicker(REQ_SET_AUTO_BACKUP_DIR, true));
+        abRow.addView(setBackupBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (autoBackupOn) {
+            Button backupNowBtn = new Button(this);
+            backupNowBtn.setText("Backup Now");
+            OgdDialogs.styleChoiceButton(backupNowBtn, false);
+            backupNowBtn.setEnabled(!busy);
+            backupNowBtn.setOnClickListener(v -> {
+                if (selectedRoot == null) return;
+                if (manageStatusView != null) manageStatusView.setText("Backing up saves...");
+                OgdSaveBackupManager.backupAsync(this, selectedRoot, selectedEdition.id(), true, () -> {
+                    if (currentPage == PAGE_SAVES) renderUi();
+                });
+            });
+            LinearLayout.LayoutParams bnLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            bnLp.leftMargin = gap;
+            abRow.addView(backupNowBtn, bnLp);
+
+            Button disableBackupBtn = new Button(this);
+            disableBackupBtn.setText("Disable");
+            OgdDialogs.styleChoiceButton(disableBackupBtn, false);
+            disableBackupBtn.setEnabled(!busy);
+            disableBackupBtn.setOnClickListener(v -> {
+                OgdSaveBackupManager.clearBackupTree(this);
+                renderUi();
+            });
+            LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            dbLp.leftMargin = gap;
+            abRow.addView(disableBackupBtn, dbLp);
+        }
 
         stepContainer.addView(OgdDialogs.sectionLabel(this, "Expansions & Setup", 10));
         LinearLayout dlcRow = new LinearLayout(this);
@@ -2613,6 +2674,9 @@ public final class OgdSetupActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION;
         if (writeAccess) flags |= Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        if (reqCode == REQ_SET_AUTO_BACKUP_DIR) {
+            flags |= Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
+        }
         intent.addFlags(flags);
         startActivityForResult(intent, reqCode);
     }
@@ -2664,6 +2728,14 @@ public final class OgdSetupActivity extends Activity {
             startInstallRainbowZip(uri);
         } else if (requestCode == REQ_INSTALL_MOD_ZIP) {
             startInstallModZip(uri);
+        } else if (requestCode == REQ_SET_AUTO_BACKUP_DIR) {
+            OgdSaveBackupManager.setBackupTree(this, uri);
+            if (selectedRoot != null) {
+                OgdSaveBackupManager.backupAsync(this, selectedRoot, selectedEdition.id(), true, () -> {
+                    if (currentPage == PAGE_SAVES) renderUi();
+                });
+            }
+            renderUi();
         }
     }
 

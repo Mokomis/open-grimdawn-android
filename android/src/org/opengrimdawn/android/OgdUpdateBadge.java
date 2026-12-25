@@ -3,43 +3,55 @@ package org.opengrimdawn.android;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
-import android.graphics.PixelFormat;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
-import android.os.IBinder;
-import android.view.Gravity;
-import android.view.WindowManager;
+import android.provider.Settings;
 import android.widget.Button;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Checks GitHub latest stable release and opens the download page when tapped. */
+/** Checks GitHub latest stable release and provides a safe 1-tap in-app APK updater with browser fallback. */
 final class OgdUpdateBadge {
     private static final String UP_TO_DATE = "Up To Date";
     private static final String REPO = "Mokomis/open-grimdawn-android";
     private static final String RELEASES = "https://github.com/" + REPO + "/releases";
     private static final Pattern STABLE_TAG = Pattern.compile("v?([0-9]{1,8})\\.([0-9]{1,8})\\.([0-9]{1,8})");
+    private static final long MAX_APK_BYTES = 256L * 1024L * 1024L;
+    private static final int MAX_REDIRECTS = 5;
 
     private final Activity activity;
     private final Button button;
     private boolean started;
     private volatile String statusText = "Checking...";
     private volatile String downloadUrl = "";
+    private volatile String latestTag = "";
+    private volatile String apkDownloadUrl = "";
+    private volatile long apkSizeBytes = -1L;
     private Uri download;
+    private volatile boolean pendingInstall = false;
+    private AlertDialog progressDialog;
 
     private OgdUpdateBadge(Activity activity, boolean inline) {
         this.activity = activity;
-        this.button = inline ? makeButton("Checking for updates…", false) : null;
+        this.button = inline ? makeButton("Checking for updates\u2026", false) : null;
         if (this.button != null) {
             this.button.setOnClickListener(v -> open());
             this.button.setClickable(false);
@@ -58,6 +70,20 @@ final class OgdUpdateBadge {
         return badge;
     }
 
+    static void cleanupStaleApks(Context context) {
+        if (context == null) return;
+        File dir = OgdApkUpdateProvider.updatesDir(context);
+        if (!dir.isDirectory()) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isFile()) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
+    }
+
     String getStatusText() {
         return statusText;
     }
@@ -73,7 +99,22 @@ final class OgdUpdateBadge {
         open();
     }
 
+    void maybeResumePendingInstall() {
+        if (!pendingInstall) return;
+        if (activity.getPackageManager().canRequestPackageInstalls()) {
+            pendingInstall = false;
+            File apk = OgdApkUpdateProvider.apkFile(activity);
+            if (apk.isFile() && apk.length() > 0L) {
+                launchInstaller(apk);
+            }
+        }
+    }
+
     void destroy() {
+        if (progressDialog != null && progressDialog.isShowing()) {
+            progressDialog.dismiss();
+        }
+        progressDialog = null;
     }
 
     private Button makeButton(String text, boolean highlight) {
@@ -112,6 +153,9 @@ final class OgdUpdateBadge {
         HttpURLConnection connection = null;
         String message = "No Updates";
         Uri release = null;
+        String foundTag = "";
+        String foundApkUrl = "";
+        long foundApkSize = -1L;
         try {
             String version = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
             connection = (HttpURLConnection) new URL("https://api.github.com/repos/" + REPO + "/releases/latest").openConnection();
@@ -131,6 +175,22 @@ final class OgdUpdateBadge {
                     if (newer(tag, version)) {
                         message = "OGD Update Available";
                         release = page;
+                        foundTag = tag;
+                        JSONArray assets = latest.optJSONArray("assets");
+                        if (assets != null) {
+                            for (int i = 0; i < assets.length(); i++) {
+                                JSONObject asset = assets.optJSONObject(i);
+                                if (asset == null) continue;
+                                String name = asset.optString("name", "");
+                                String url = asset.optString("browser_download_url", "");
+                                if (name.toLowerCase(Locale.ROOT).endsWith(".apk")
+                                        && !url.isEmpty() && allowedApkUrl(Uri.parse(url))) {
+                                    foundApkUrl = url;
+                                    foundApkSize = asset.optLong("size", -1L);
+                                    break;
+                                }
+                            }
+                        }
                     } else {
                         message = UP_TO_DATE;
                     }
@@ -145,6 +205,9 @@ final class OgdUpdateBadge {
         final Uri target = release;
         statusText = text;
         downloadUrl = (target != null) ? target.toString() : "";
+        latestTag = foundTag;
+        apkDownloadUrl = foundApkUrl;
+        apkSizeBytes = foundApkSize;
         if (button == null) return;
         activity.runOnUiThread(() -> {
             if (activity.isDestroyed()) return;
@@ -183,10 +246,257 @@ final class OgdUpdateBadge {
                 && page.toString().startsWith(RELEASES + "/tag/");
     }
 
+    private static boolean allowedApkUrl(Uri uri) {
+        if (uri == null || !"https".equalsIgnoreCase(uri.getScheme())) return false;
+        String host = uri.getHost();
+        if (host == null) return false;
+        String low = host.toLowerCase(Locale.ROOT);
+        return "github.com".equals(low) || low.endsWith(".githubusercontent.com");
+    }
+
     private void open() {
-        if (download == null) return;
+        if (download == null && (apkDownloadUrl == null || apkDownloadUrl.isEmpty())) return;
+        String installedVer = "";
         try {
-            activity.startActivity(new Intent(Intent.ACTION_VIEW, download));
+            installedVer = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
+        } catch (Exception ignored) {
+        }
+        String tagLabel = (latestTag != null && !latestTag.isEmpty()) ? latestTag : "latest release";
+        StringBuilder msg = new StringBuilder();
+        msg.append("Installed: v").append(installedVer).append("\n");
+        msg.append("Available: ").append(tagLabel);
+        if (apkSizeBytes > 0L) {
+            msg.append(String.format(Locale.ROOT, " (%.1f MB)", apkSizeBytes / (1024.0 * 1024.0)));
+        }
+        msg.append("\n\nIn-place updates preserve all installed game files and saves.");
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
+                .setTitle("Update Available: " + tagLabel)
+                .setMessage(msg.toString())
+                .setNegativeButton("Later", null);
+
+        if (apkDownloadUrl != null && !apkDownloadUrl.isEmpty()) {
+            builder.setPositiveButton("Download & Update", (d, w) -> startApkDownload(tagLabel, apkDownloadUrl, apkSizeBytes));
+            builder.setNeutralButton("Open on GitHub", (d, w) -> openBrowser());
+        } else {
+            builder.setPositiveButton("Open on GitHub", (d, w) -> openBrowser());
+        }
+        OgdDialogs.show(builder);
+    }
+
+    private void startApkDownload(String tagLabel, String initialUrl, long expectedSize) {
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle("Downloading " + tagLabel)
+                .setMessage("Connecting to GitHub\u2026")
+                .setCancelable(false)
+                .setNegativeButton("Cancel", (d, w) -> cancelled.set(true))
+                .create();
+        progressDialog = dialog;
+        dialog.show();
+
+        new Thread(() -> {
+            File dir = OgdApkUpdateProvider.updatesDir(activity);
+            if (!dir.isDirectory() && !dir.mkdirs()) {
+                postDownloadError("Cannot create temporary update directory.");
+                return;
+            }
+            File tmp = new File(dir, OgdApkUpdateProvider.NAME + ".tmp");
+            File dest = OgdApkUpdateProvider.apkFile(activity);
+            if (tmp.exists()) //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+
+            HttpURLConnection conn = null;
+            try {
+                conn = openValidatedConnection(initialUrl);
+                long total = conn.getContentLengthLong();
+                if (total <= 0L) total = expectedSize;
+                if (total > MAX_APK_BYTES) {
+                    throw new IOException("APK exceeds maximum allowed size.");
+                }
+                long written = 0L;
+                long lastUiUpdate = 0L;
+                byte[] buf = new byte[64 * 1024];
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (cancelled.get()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            tmp.delete();
+                            activity.runOnUiThread(this::dismissProgress);
+                            return;
+                        }
+                        written += n;
+                        if (written > MAX_APK_BYTES) {
+                            throw new IOException("APK exceeded maximum allowed size.");
+                        }
+                        out.write(buf, 0, n);
+                        long now = System.currentTimeMillis();
+                        if (now - lastUiUpdate > 120L) {
+                            lastUiUpdate = now;
+                            final long wSnap = written;
+                            final long tSnap = total;
+                            activity.runOnUiThread(() -> {
+                                if (progressDialog != null && progressDialog.isShowing()) {
+                                    if (tSnap > 0L) {
+                                        int pct = (int) Math.min(100L, (wSnap * 100L) / tSnap);
+                                        progressDialog.setMessage(String.format(Locale.ROOT,
+                                                "Downloading %s\u2026 %d%% (%.1f / %.1f MB)",
+                                                tagLabel, pct, wSnap / (1024.0 * 1024.0), tSnap / (1024.0 * 1024.0)));
+                                    } else {
+                                        progressDialog.setMessage(String.format(Locale.ROOT,
+                                                "Downloading %s\u2026 %.1f MB",
+                                                tagLabel, wSnap / (1024.0 * 1024.0)));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+                if (dest.exists()) //noinspection ResultOfMethodCallIgnored
+                    dest.delete();
+                if (!tmp.renameTo(dest)) {
+                    throw new IOException("Failed to finalize downloaded APK.");
+                }
+
+                verifyAndInstall(dest);
+            } catch (Exception ex) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+                //noinspection ResultOfMethodCallIgnored
+                dest.delete();
+                if (!cancelled.get()) {
+                    postDownloadError("Update download failed: " + ex.getMessage());
+                } else {
+                    activity.runOnUiThread(this::dismissProgress);
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }, "ogd-apk-download").start();
+    }
+
+    private static HttpURLConnection openValidatedConnection(String startUrl) throws IOException {
+        String current = startUrl;
+        for (int i = 0; i <= MAX_REDIRECTS; i++) {
+            Uri uri = Uri.parse(current);
+            if (!allowedApkUrl(uri)) {
+                throw new IOException("Blocked untrusted download host: " + uri.getHost());
+            }
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("User-Agent", "OpenGrimDawn-Android-Updater");
+            int code = conn.getResponseCode();
+            if (code == HttpURLConnection.HTTP_OK) {
+                return conn;
+            }
+            if (code == HttpURLConnection.HTTP_MOVED_TEMP
+                    || code == HttpURLConnection.HTTP_MOVED_PERM
+                    || code == HttpURLConnection.HTTP_SEE_OTHER
+                    || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) throw new IOException("Invalid redirect");
+                current = new URL(new URL(current), loc).toString();
+                continue;
+            }
+            conn.disconnect();
+            throw new IOException("HTTP " + code);
+        }
+        throw new IOException("Too many redirects");
+    }
+
+    private void verifyAndInstall(File apk) {
+        PackageManager pm = activity.getPackageManager();
+        PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+        long installedCode;
+        try {
+            installedCode = pm.getPackageInfo(activity.getPackageName(), 0).getLongVersionCode();
+        } catch (Exception e) {
+            //noinspection ResultOfMethodCallIgnored
+            apk.delete();
+            postDownloadError("Cannot verify installed package version.");
+            return;
+        }
+        if (archive == null || !activity.getPackageName().equals(archive.packageName)) {
+            //noinspection ResultOfMethodCallIgnored
+            apk.delete();
+            postDownloadError("Downloaded APK package name does not match Open Grim Dawn.");
+            return;
+        }
+        if (archive.getLongVersionCode() <= installedCode) {
+            //noinspection ResultOfMethodCallIgnored
+            apk.delete();
+            postDownloadError("Downloaded APK is not newer than the installed version.");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            dismissProgress();
+            if (activity.isDestroyed()) return;
+            if (!pm.canRequestPackageInstalls()) {
+                pendingInstall = true;
+                OgdDialogs.show(new AlertDialog.Builder(activity)
+                        .setTitle("Allow App Installs")
+                        .setMessage("Android requires a one-time permission to install updates from Open Grim Dawn.\n\nEnable \"Allow from this source\", then return here to finish updating.")
+                        .setPositiveButton("Open Settings", (d, w) -> {
+                            try {
+                                Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:" + activity.getPackageName()));
+                                activity.startActivity(i);
+                            } catch (Exception ex) {
+                                pendingInstall = false;
+                                openBrowser();
+                            }
+                        })
+                        .setNeutralButton("Open on GitHub", (d, w) -> {
+                            pendingInstall = false;
+                            openBrowser();
+                        })
+                        .setNegativeButton("Cancel", (d, w) -> pendingInstall = false));
+                return;
+            }
+            launchInstaller(apk);
+        });
+    }
+
+    private void launchInstaller(File apk) {
+        try {
+            Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(OgdApkUpdateProvider.contentUri(activity),
+                    "application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(install);
+        } catch (Exception ex) {
+            postDownloadError("Could not launch installer: " + ex.getMessage());
+        }
+    }
+
+    private void postDownloadError(String message) {
+        activity.runOnUiThread(() -> {
+            dismissProgress();
+            if (activity.isDestroyed()) return;
+            OgdDialogs.show(new AlertDialog.Builder(activity)
+                    .setTitle("Update Failed")
+                    .setMessage(message + "\n\nYou can still install manually from GitHub.")
+                    .setPositiveButton("Open on GitHub", (d, w) -> openBrowser())
+                    .setNegativeButton("OK", null));
+        });
+    }
+
+    private void dismissProgress() {
+        if (progressDialog != null && progressDialog.isShowing()) {
+            progressDialog.dismiss();
+        }
+        progressDialog = null;
+    }
+
+    private void openBrowser() {
+        Uri target = (download != null) ? download : Uri.parse(RELEASES);
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, target));
         } catch (ActivityNotFoundException error) {
             OgdDialogs.show(new AlertDialog.Builder(activity)
                     .setTitle("Open Grim Dawn updates")
