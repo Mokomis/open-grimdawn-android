@@ -83,7 +83,7 @@ struct QueuedEvent {
 constexpr int kMaxEvents = 128;
 
 struct MenuSettings {
-    int upscaler = 0;       /* 0=none, 1=sgsr, 2=fsr1, 3=sgsr2, 4=npu */
+    int upscaler = 0;       /* 0=none, 1=sgsr, 2=fsr1, 3=sgsr2 */
     int scale_3d = 0;       /* 0=100%, 1=83%, 2=67%, 3=50% */
     int dynamic_res = 0;    /* 0/1 */
     int oled_mode = 1;      /* 0=off, 1=rich, 2=aces, 3=gothic, 4=torchlight, 5=vibrant, 6=grimdark */
