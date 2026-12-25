@@ -7,10 +7,18 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.provider.Settings;
+import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -43,6 +51,7 @@ final class OgdUpdateBadge {
     private volatile String statusText = "Checking...";
     private volatile String downloadUrl = "";
     private volatile String latestTag = "";
+    private volatile String releaseNotes = "";
     private volatile String apkDownloadUrl = "";
     private volatile long apkSizeBytes = -1L;
     private Uri download;
@@ -154,6 +163,7 @@ final class OgdUpdateBadge {
         String message = "No Updates";
         Uri release = null;
         String foundTag = "";
+        String foundNotes = "";
         String foundApkUrl = "";
         long foundApkSize = -1L;
         try {
@@ -176,6 +186,7 @@ final class OgdUpdateBadge {
                         message = "OGD Update Available";
                         release = page;
                         foundTag = tag;
+                        foundNotes = formatReleaseNotes(latest.optString("body", ""));
                         JSONArray assets = latest.optJSONArray("assets");
                         if (assets != null) {
                             for (int i = 0; i < assets.length(); i++) {
@@ -206,6 +217,7 @@ final class OgdUpdateBadge {
         statusText = text;
         downloadUrl = (target != null) ? target.toString() : "";
         latestTag = foundTag;
+        releaseNotes = foundNotes;
         apkDownloadUrl = foundApkUrl;
         apkSizeBytes = foundApkSize;
         if (button == null) return;
@@ -254,6 +266,106 @@ final class OgdUpdateBadge {
         return "github.com".equals(low) || low.endsWith(".githubusercontent.com");
     }
 
+    private static String formatReleaseNotes(String raw) {
+        if (raw == null) return "";
+        String text = raw.replace("\r\n", "\n").replace('\r', '\n').trim();
+        if (text.isEmpty()) return "";
+        /* Convert markdown links [label](url) -> label */
+        text = text.replaceAll("\\[([^\\]]+)\\]\\([^)]+\\)", "$1");
+        StringBuilder out = new StringBuilder();
+        int blankRun = 0;
+        String[] lines = text.split("\n");
+        for (String line : lines) {
+            String t = line.trim();
+            if (t.isEmpty()) {
+                blankRun++;
+                if (blankRun <= 1 && out.length() > 0) {
+                    out.append('\n');
+                }
+                continue;
+            }
+            blankRun = 0;
+            /* Strip leading markdown heading markers */
+            if (t.startsWith("#")) {
+                t = t.replaceFirst("^#+\\s*", "");
+            } else if (t.startsWith("- ") || t.startsWith("* ")) {
+                t = "\u2022 " + t.substring(2).trim();
+            }
+            /* Strip simple inline emphasis/code wrappers */
+            t = t.replace("**", "").replace("__", "").replace("`", "");
+            out.append(t).append('\n');
+        }
+        String cleaned = out.toString().trim();
+        if (cleaned.length() > 4000) {
+            cleaned = cleaned.substring(0, 4000).trim() + "\n\u2026";
+        }
+        return cleaned;
+    }
+
+    private View buildUpdateDialogContent(String headerText, boolean withProgress,
+                                          TextView[] outStatusView, ProgressBar[] outBar) {
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(10), dp(18), dp(8));
+
+        TextView status = new TextView(activity);
+        status.setText(headerText);
+        status.setTextSize(13);
+        status.setTextColor(0xffe7e2d8);
+        root.addView(status, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (outStatusView != null && outStatusView.length > 0) {
+            outStatusView[0] = status;
+        }
+
+        if (withProgress) {
+            ProgressBar bar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(100);
+            bar.setProgress(0);
+            bar.setIndeterminate(true);
+            bar.setProgressTintList(ColorStateList.valueOf(0xffd7bd7b));
+            bar.setIndeterminateTintList(ColorStateList.valueOf(0xffd7bd7b));
+            bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x44aa9365));
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            bp.topMargin = dp(8);
+            root.addView(bar, bp);
+            if (outBar != null && outBar.length > 0) {
+                outBar[0] = bar;
+            }
+        }
+
+        String notes = releaseNotes;
+        if (notes != null && !notes.isEmpty()) {
+            TextView heading = new TextView(activity);
+            heading.setText("What's New");
+            heading.setTextSize(12.5f);
+            heading.setTextColor(0xffe5c98b);
+            heading.setTypeface(Typeface.SERIF, Typeface.BOLD);
+            LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            hp.topMargin = dp(12);
+            root.addView(heading, hp);
+
+            ScrollView scroll = new ScrollView(activity);
+            scroll.setBackground(OgdDialogs.makePanelCardBg(activity));
+            scroll.setPadding(dp(10), dp(8), dp(10), dp(8));
+            TextView body = new TextView(activity);
+            body.setText(notes);
+            body.setTextSize(12);
+            body.setTextColor(0xffdcd3c0);
+            body.setLineSpacing(0f, 1.15f);
+            scroll.addView(body, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(170));
+            sp.topMargin = dp(4);
+            root.addView(scroll, sp);
+        }
+
+        return root;
+    }
+
     private void open() {
         if (download == null && (apkDownloadUrl == null || apkDownloadUrl.isEmpty())) return;
         String installedVer = "";
@@ -268,11 +380,12 @@ final class OgdUpdateBadge {
         if (apkSizeBytes > 0L) {
             msg.append(String.format(Locale.ROOT, " (%.1f MB)", apkSizeBytes / (1024.0 * 1024.0)));
         }
-        msg.append("\n\nIn-place updates preserve all installed game files and saves.");
+        msg.append("\nIn-place updates preserve all installed game files and saves.");
 
+        View content = buildUpdateDialogContent(msg.toString(), false, null, null);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity)
                 .setTitle("Update Available: " + tagLabel)
-                .setMessage(msg.toString())
+                .setView(content)
                 .setNegativeButton("Later", null);
 
         if (apkDownloadUrl != null && !apkDownloadUrl.isEmpty()) {
@@ -286,14 +399,15 @@ final class OgdUpdateBadge {
 
     private void startApkDownload(String tagLabel, String initialUrl, long expectedSize) {
         final AtomicBoolean cancelled = new AtomicBoolean(false);
-        AlertDialog dialog = new AlertDialog.Builder(activity)
+        final TextView[] statusHolder = new TextView[1];
+        final ProgressBar[] barHolder = new ProgressBar[1];
+        View content = buildUpdateDialogContent("Connecting to GitHub\u2026", true, statusHolder, barHolder);
+        AlertDialog dialog = OgdDialogs.show(new AlertDialog.Builder(activity)
                 .setTitle("Downloading " + tagLabel)
-                .setMessage("Connecting to GitHub\u2026")
+                .setView(content)
                 .setCancelable(false)
-                .setNegativeButton("Cancel", (d, w) -> cancelled.set(true))
-                .create();
+                .setNegativeButton("Cancel", (d, w) -> cancelled.set(true)));
         progressDialog = dialog;
-        dialog.show();
 
         new Thread(() -> {
             File dir = OgdApkUpdateProvider.updatesDir(activity);
@@ -339,15 +453,28 @@ final class OgdUpdateBadge {
                             final long tSnap = total;
                             activity.runOnUiThread(() -> {
                                 if (progressDialog != null && progressDialog.isShowing()) {
+                                    TextView sv = statusHolder[0];
+                                    ProgressBar pb = barHolder[0];
                                     if (tSnap > 0L) {
                                         int pct = (int) Math.min(100L, (wSnap * 100L) / tSnap);
-                                        progressDialog.setMessage(String.format(Locale.ROOT,
-                                                "Downloading %s\u2026 %d%% (%.1f / %.1f MB)",
-                                                tagLabel, pct, wSnap / (1024.0 * 1024.0), tSnap / (1024.0 * 1024.0)));
+                                        if (sv != null) {
+                                            sv.setText(String.format(Locale.ROOT,
+                                                    "Downloading %s\u2026 %d%% (%.1f / %.1f MB)",
+                                                    tagLabel, pct, wSnap / (1024.0 * 1024.0), tSnap / (1024.0 * 1024.0)));
+                                        }
+                                        if (pb != null) {
+                                            pb.setIndeterminate(false);
+                                            pb.setProgress(pct);
+                                        }
                                     } else {
-                                        progressDialog.setMessage(String.format(Locale.ROOT,
-                                                "Downloading %s\u2026 %.1f MB",
-                                                tagLabel, wSnap / (1024.0 * 1024.0)));
+                                        if (sv != null) {
+                                            sv.setText(String.format(Locale.ROOT,
+                                                    "Downloading %s\u2026 %.1f MB",
+                                                    tagLabel, wSnap / (1024.0 * 1024.0)));
+                                        }
+                                        if (pb != null) {
+                                            pb.setIndeterminate(true);
+                                        }
                                     }
                                 }
                             });
