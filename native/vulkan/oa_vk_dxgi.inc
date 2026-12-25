@@ -472,7 +472,7 @@ static HRESULT COM s_present(oa_chain *s, UINT sync, UINT flags) {
     VkImageBlit b = {0};
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-    VkPipelineStageFlags wait = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkPipelineStageFlags wait = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     if(!s->sync_logged){
         s->original_sync=sync;s->original_flags=flags;s->sync_logged=1;
         logf_("PRESENT original SyncInterval=%u flags=%#x; backend_mode=%d headroom=%d (simulation cadence not qualified)",

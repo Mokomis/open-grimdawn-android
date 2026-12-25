@@ -306,9 +306,12 @@ static void COM c_set_scissors(oa_context *c, UINT n, const LONG *r) {
 }
 static void COM c_set_rts(oa_context *c, UINT n, oa_view *const *v, oa_view *d) {
     UINT i;
+    oa_view *old_rtv[8];
+    oa_view *old_dsv = c->dsv;
     int changed = c->dsv != d;
     for (i = 0; i < 8; i++) {
         oa_view *nv = (v && i < n) ? v[i] : NULL;
+        old_rtv[i] = c->rtv[i];
         if (c->rtv[i] != nv) changed = 1;
         c->rtv[i] = nv;
     }
@@ -316,7 +319,32 @@ static void COM c_set_rts(oa_context *c, UINT n, oa_view *const *v, oa_view *d) 
     if (changed) {
         ++c->material_epoch;
         c->pipeline_inputs_dirty = 1;
-        if (!c->deferred) end_rendering(c);
+        if (!c->deferred) {
+            end_rendering(c);
+            if (g_cur) {
+                for (i = 0; i < 8; i++) {
+                    if (!old_rtv[i] || !old_rtv[i]->tex || !old_rtv[i]->tex->image) continue;
+                    oa_tex *t = old_rtv[i]->tex;
+                    if ((t->desc[8] & D3D11_BIND_SHADER_RESOURCE) &&
+                        !t->is_backbuffer &&
+                        !t->pending_clear_color &&
+                        !tex_bound_as_rtv(c, t) &&
+                        (!c->dsv || c->dsv->tex != t)) {
+                        transition_tex(g_cur->cmd, t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    }
+                }
+                if (old_dsv && old_dsv->tex && old_dsv->tex->image) {
+                    oa_tex *dt = old_dsv->tex;
+                    if ((dt->desc[8] & D3D11_BIND_SHADER_RESOURCE) &&
+                        !dt->pending_clear_depth &&
+                        !dt->pending_clear_stencil &&
+                        (!c->dsv || c->dsv->tex != dt) &&
+                        !tex_bound_as_rtv(c, dt)) {
+                        transition_tex(g_cur->cmd, dt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    }
+                }
+            }
+        }
     }
 }
 static void COM c_clear_state(oa_context *c) {
