@@ -497,6 +497,15 @@ public final class OgdSetupActivity extends Activity {
     }
 
     private void renderUi() {
+        if (stepContainer.getParent() instanceof ViewGroup) {
+            ((ViewGroup) stepContainer.getParent()).removeView(stepContainer);
+        }
+        if (footerRow.getParent() instanceof ViewGroup) {
+            ((ViewGroup) footerRow.getParent()).removeView(footerRow);
+        }
+        if (headerSubView.getParent() instanceof ViewGroup) {
+            ((ViewGroup) headerSubView.getParent()).removeView(headerSubView);
+        }
         rootPanel.removeAllViews();
         stepContainer.removeAllViews();
         footerRow.removeAllViews();
