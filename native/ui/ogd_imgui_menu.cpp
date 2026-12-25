@@ -141,6 +141,7 @@ bool g_popup_was_open = false;
 uint8_t g_prev_hat = 0;
 int g_active_tab = 0;
 int g_pending_tab = -1;
+bool g_block_outside_close = false;
 uint64_t g_font_tex_id = 0;
 double g_last_time_s = 0.0;
 double g_saved_flash_until = 0.0;
@@ -390,50 +391,50 @@ void apply_audio_knobs() {
 void apply_grimdawn_theme() {
     ImGuiStyle &s = ImGui::GetStyle();
     s = ImGuiStyle();
-    s.WindowRounding = 8.0f;
+    s.WindowRounding = 0.0f;
     s.ChildRounding = 6.0f;
     s.FrameRounding = 6.0f;
     s.PopupRounding = 6.0f;
-    s.ScrollbarRounding = 8.0f;
+    s.ScrollbarRounding = 6.0f;
     s.GrabRounding = 6.0f;
     s.TabRounding = 6.0f;
-    s.WindowBorderSize = 1.5f;
+    s.WindowBorderSize = 0.0f;
     s.FrameBorderSize = 1.0f;
     s.WindowPadding = ImVec2(18.0f, 16.0f);
-    s.FramePadding = ImVec2(14.0f, 9.0f);
-    s.ItemSpacing = ImVec2(12.0f, 10.0f);
+    s.FramePadding = ImVec2(12.0f, 8.0f);
+    s.ItemSpacing = ImVec2(10.0f, 9.0f);
     s.ItemInnerSpacing = ImVec2(8.0f, 6.0f);
-    s.ScrollbarSize = 24.0f;
+    s.ScrollbarSize = 18.0f;
     s.GrabMinSize = 20.0f;
 
     ImVec4 *c = s.Colors;
-    c[ImGuiCol_Text]                 = ImVec4(0.94f, 0.90f, 0.82f, 1.00f);
-    c[ImGuiCol_TextDisabled]         = ImVec4(0.56f, 0.52f, 0.46f, 1.00f);
-    c[ImGuiCol_WindowBg]             = ImVec4(0.07f, 0.065f, 0.06f, 0.94f);
-    c[ImGuiCol_ChildBg]              = ImVec4(0.09f, 0.085f, 0.08f, 0.72f);
-    c[ImGuiCol_PopupBg]              = ImVec4(0.10f, 0.09f, 0.08f, 0.98f);
-    c[ImGuiCol_Border]               = ImVec4(0.55f, 0.42f, 0.22f, 0.72f);
-    c[ImGuiCol_BorderShadow]         = ImVec4(0.00f, 0.00f, 0.00f, 0.45f);
-    c[ImGuiCol_FrameBg]              = ImVec4(0.16f, 0.14f, 0.12f, 0.92f);
-    c[ImGuiCol_FrameBgHovered]       = ImVec4(0.25f, 0.21f, 0.16f, 0.96f);
-    c[ImGuiCol_FrameBgActive]        = ImVec4(0.36f, 0.28f, 0.18f, 1.00f);
-    c[ImGuiCol_TitleBg]              = ImVec4(0.11f, 0.095f, 0.08f, 1.00f);
-    c[ImGuiCol_TitleBgActive]        = ImVec4(0.18f, 0.14f, 0.10f, 1.00f);
-    c[ImGuiCol_CheckMark]            = ImVec4(0.92f, 0.72f, 0.34f, 1.00f);
-    c[ImGuiCol_SliderGrab]           = ImVec4(0.76f, 0.56f, 0.26f, 1.00f);
-    c[ImGuiCol_SliderGrabActive]     = ImVec4(0.95f, 0.74f, 0.36f, 1.00f);
-    c[ImGuiCol_Button]               = ImVec4(0.22f, 0.18f, 0.13f, 0.95f);
-    c[ImGuiCol_ButtonHovered]        = ImVec4(0.38f, 0.29f, 0.17f, 1.00f);
-    c[ImGuiCol_ButtonActive]         = ImVec4(0.56f, 0.41f, 0.21f, 1.00f);
-    c[ImGuiCol_Header]               = ImVec4(0.28f, 0.22f, 0.14f, 0.85f);
-    c[ImGuiCol_HeaderHovered]        = ImVec4(0.42f, 0.32f, 0.18f, 0.95f);
-    c[ImGuiCol_HeaderActive]         = ImVec4(0.54f, 0.40f, 0.21f, 1.00f);
-    c[ImGuiCol_Tab]                  = ImVec4(0.15f, 0.13f, 0.10f, 0.92f);
-    c[ImGuiCol_TabHovered]           = ImVec4(0.38f, 0.29f, 0.17f, 1.00f);
-    c[ImGuiCol_TabSelected]          = ImVec4(0.52f, 0.38f, 0.19f, 1.00f);
-    c[ImGuiCol_TabSelectedOverline]  = ImVec4(0.92f, 0.72f, 0.34f, 1.00f);
-    c[ImGuiCol_Separator]            = ImVec4(0.45f, 0.35f, 0.19f, 0.55f);
-    c[ImGuiCol_NavHighlight]         = ImVec4(0.96f, 0.76f, 0.36f, 1.00f);
+    c[ImGuiCol_Text]                 = ImVec4(0.95f, 0.91f, 0.83f, 1.00f);
+    c[ImGuiCol_TextDisabled]         = ImVec4(0.58f, 0.54f, 0.48f, 1.00f);
+    c[ImGuiCol_WindowBg]             = ImVec4(0.055f, 0.075f, 0.082f, 0.96f);
+    c[ImGuiCol_ChildBg]              = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
+    c[ImGuiCol_PopupBg]              = ImVec4(0.065f, 0.088f, 0.096f, 0.98f);
+    c[ImGuiCol_Border]               = ImVec4(0.67f, 0.58f, 0.40f, 0.40f);
+    c[ImGuiCol_BorderShadow]         = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
+    c[ImGuiCol_FrameBg]              = ImVec4(0.085f, 0.115f, 0.125f, 0.88f);
+    c[ImGuiCol_FrameBgHovered]       = ImVec4(0.15f, 0.18f, 0.19f, 0.95f);
+    c[ImGuiCol_FrameBgActive]        = ImVec4(0.24f, 0.18f, 0.10f, 1.00f);
+    c[ImGuiCol_TitleBg]              = ImVec4(0.055f, 0.075f, 0.082f, 1.00f);
+    c[ImGuiCol_TitleBgActive]        = ImVec4(0.08f, 0.10f, 0.11f, 1.00f);
+    c[ImGuiCol_CheckMark]            = ImVec4(0.95f, 0.80f, 0.46f, 1.00f);
+    c[ImGuiCol_SliderGrab]           = ImVec4(0.84f, 0.68f, 0.38f, 1.00f);
+    c[ImGuiCol_SliderGrabActive]     = ImVec4(1.00f, 0.88f, 0.58f, 1.00f);
+    c[ImGuiCol_Button]               = ImVec4(0.095f, 0.130f, 0.140f, 0.90f);
+    c[ImGuiCol_ButtonHovered]        = ImVec4(0.22f, 0.16f, 0.09f, 0.95f);
+    c[ImGuiCol_ButtonActive]         = ImVec4(0.32f, 0.23f, 0.12f, 1.00f);
+    c[ImGuiCol_Header]               = ImVec4(0.22f, 0.17f, 0.10f, 0.85f);
+    c[ImGuiCol_HeaderHovered]        = ImVec4(0.32f, 0.24f, 0.13f, 0.95f);
+    c[ImGuiCol_HeaderActive]         = ImVec4(0.42f, 0.31f, 0.16f, 1.00f);
+    c[ImGuiCol_Tab]                  = ImVec4(0.09f, 0.12f, 0.13f, 0.90f);
+    c[ImGuiCol_TabHovered]           = ImVec4(0.22f, 0.16f, 0.09f, 0.95f);
+    c[ImGuiCol_TabSelected]          = ImVec4(0.24f, 0.17f, 0.08f, 0.98f);
+    c[ImGuiCol_TabSelectedOverline]  = ImVec4(0.95f, 0.80f, 0.46f, 1.00f);
+    c[ImGuiCol_Separator]            = ImVec4(0.67f, 0.58f, 0.40f, 0.28f);
+    c[ImGuiCol_NavHighlight]         = ImVec4(1.00f, 0.88f, 0.60f, 0.95f);
 }
 
 ImGuiKey map_android_key(int keycode) {
@@ -537,15 +538,20 @@ void draw_pill() {
                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav;
     if (ImGui::Begin("##OgdMenuPill", nullptr, flags)) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.08f, 0.07f, 0.06f, 0.56f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.14f, 0.10f, 0.78f));
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.92f, 0.84f, 0.64f, 0.88f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 16.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.055f, 0.075f, 0.082f, 0.68f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.16f, 0.09f, 0.88f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.67f, 0.58f, 0.40f, 0.55f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.88f, 0.68f, 0.92f));
         if (ImGui::Button("Menu  [L3+R3]", ImVec2(kPillW, kPillH))) {
             g_open = true;
             g_just_opened = true;
+            g_block_outside_close = true;
             load_settings_from_ini();
         }
-        ImGui::PopStyleColor(3);
+        ImGui::PopStyleColor(4);
+        ImGui::PopStyleVar(2);
     }
     ImGui::End();
     ImGui::PopStyleColor();
@@ -780,11 +786,20 @@ bool draw_update_pill() {
     return open_url;
 }
 
-void draw_graphics_tab() {
-    bool changed = false;
+void draw_section_heading(const char *text, bool top_pad = false) {
+    if (top_pad) {
+        ImGui::Spacing();
+        ImGui::Separator();
+    }
+    ImGui::TextColored(ImVec4(0.90f, 0.79f, 0.54f, 1.0f), "%s", text);
+}
 
-    ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Quick Performance Presets");
-    if (ImGui::Button("Low (Budget)", ImVec2(205.0f, 38.0f))) {
+void draw_display_graphics_section() {
+    bool changed = false;
+    float ctrl_w = fminf(520.0f, ImGui::GetContentRegionAvail().x * 0.60f);
+
+    draw_section_heading("Quick Presets");
+    if (ImGui::Button("Low (Budget)", ImVec2(190.0f, 38.0f))) {
         g_cfg.upscaler = 0;
         g_cfg.scale_3d = 0;
         g_cfg.dynamic_res = 0;
@@ -800,7 +815,7 @@ void draw_graphics_tab() {
         changed = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Medium (Balanced)", ImVec2(275.0f, 38.0f))) {
+    if (ImGui::Button("Medium (Balanced)", ImVec2(230.0f, 38.0f))) {
         g_cfg.upscaler = 0;
         g_cfg.scale_3d = 0;
         g_cfg.dynamic_res = 0;
@@ -816,7 +831,7 @@ void draw_graphics_tab() {
         changed = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("High (Odin 3 / Flagship)", ImVec2(335.0f, 38.0f))) {
+    if (ImGui::Button("High (Flagship)", ImVec2(205.0f, 38.0f))) {
         g_cfg.upscaler = 0;
         g_cfg.scale_3d = 0;
         g_cfg.dynamic_res = 0;
@@ -831,8 +846,8 @@ void draw_graphics_tab() {
         g_cfg.sw_bc_half_res = 0;
         changed = true;
     }
-    ImGui::Separator();
 
+    draw_section_heading("Typography", true);
     static const char *const kFonts[] = {
         "Original (Grim Dawn)",
         "Alegreya Sans (Recommended)",
@@ -840,16 +855,14 @@ void draw_graphics_tab() {
         "Inter",
         "Lexend"
     };
-    ImGui::SetNextItemWidth(560.0f);
-    if (ImGui::Combo("UI Font (Game + Menu)", &g_cfg.ui_font, kFonts, 5)) {
+    ImGui::SetNextItemWidth(ctrl_w);
+    if (ImGui::Combo("UI Font", &g_cfg.ui_font, kFonts, 5)) {
         if (ogd_apply_ui_font) ogd_apply_ui_font(g_cfg.ui_font);
         changed = true;
     }
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextUnformatted("Menu updates live; restart game to apply font to all in-game text.");
-    ImGui::PopStyleColor();
-    ImGui::Separator();
+    ImGui::TextDisabled("Menu updates live; restart game to apply to all in-game text.");
 
+    draw_section_heading("Upscaling & Image", true);
     static const char *const kUpscalers[] = {
         "None (Native)",
         "SGSR v1 (Spatial)",
@@ -857,12 +870,9 @@ void draw_graphics_tab() {
         "SGSR v2 (Temporal)"
     };
     if (g_cfg.upscaler < 0 || g_cfg.upscaler > 3) g_cfg.upscaler = 0;
-    ImGui::SetNextItemWidth(560.0f);
+    ImGui::SetNextItemWidth(ctrl_w);
     if (ImGui::Combo("Upscaler", &g_cfg.upscaler, kUpscalers, 4)) changed = true;
-
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextUnformatted("3D Render Scale is locked at 100% Native for visual stability.");
-    ImGui::PopStyleColor();
+    ImGui::TextDisabled("Active when in-game resolution is below display resolution (e.g. 720p).");
 
     static const char *const kOled[] = {
         "Off (Original Gamma)",
@@ -874,8 +884,8 @@ void draw_graphics_tab() {
         "Grimdark Noir (Desaturated)"
     };
     if (g_cfg.oled_mode < 0 || g_cfg.oled_mode > 6) g_cfg.oled_mode = 1;
-    ImGui::SetNextItemWidth(560.0f);
-    if (ImGui::Combo("OLED Grading Mode", &g_cfg.oled_mode, kOled, 7)) changed = true;
+    ImGui::SetNextItemWidth(ctrl_w);
+    if (ImGui::Combo("OLED Grading", &g_cfg.oled_mode, kOled, 7)) changed = true;
 
     static const char *const kColorblind[] = {
         "Off",
@@ -884,7 +894,7 @@ void draw_graphics_tab() {
         "Tritanopia (Blue-Weak)"
     };
     if (g_cfg.colorblind_mode < 0 || g_cfg.colorblind_mode > 3) g_cfg.colorblind_mode = 0;
-    ImGui::SetNextItemWidth(560.0f);
+    ImGui::SetNextItemWidth(ctrl_w);
     if (ImGui::Combo("Colorblind Filter", &g_cfg.colorblind_mode, kColorblind, 4)) changed = true;
 
     static const char *const kAfModes[] = {
@@ -892,20 +902,20 @@ void draw_graphics_tab() {
         "8x Forced",
         "16x Forced"
     };
-    ImGui::SetNextItemWidth(560.0f);
+    ImGui::SetNextItemWidth(ctrl_w);
     if (ImGui::Combo("Anisotropic Filtering", &g_cfg.af_mode, kAfModes, 3)) changed = true;
 
-    ImGui::SetNextItemWidth(560.0f);
-    if (ImGui::SliderFloat("3D Scene Sharpening (RCAS)", &g_cfg.cas_sharpness, 0.0f, 1.0f, "%.2f")) changed = true;
+    ImGui::SetNextItemWidth(ctrl_w);
+    if (ImGui::SliderFloat("RCAS Sharpening", &g_cfg.cas_sharpness, 0.0f, 1.0f, "%.2f")) changed = true;
 
     bool eaa = g_cfg.edge_aa != 0;
-    if (ImGui::Checkbox("Pre-UI Subpixel Edge AA (Crisp Foliage & Armor)", &eaa)) {
+    if (ImGui::Checkbox("Pre-UI Subpixel Edge AA", &eaa)) {
         g_cfg.edge_aa = eaa ? 1 : 0;
         changed = true;
     }
 
-    ImGui::SetNextItemWidth(560.0f);
-    if (ImGui::SliderFloat("Pre-UI Emissive Bloom (Spells & Torches)", &g_cfg.bloom_strength, 0.0f, 1.0f, "%.2f")) changed = true;
+    ImGui::SetNextItemWidth(ctrl_w);
+    if (ImGui::SliderFloat("Emissive Bloom", &g_cfg.bloom_strength, 0.0f, 1.0f, "%.2f")) changed = true;
 
     bool s2x = g_cfg.shadow_2x != 0;
     if (ImGui::Checkbox("2x Shadow Map Resolution (Next Launch)", &s2x)) {
@@ -913,58 +923,67 @@ void draw_graphics_tab() {
         changed = true;
     }
 
+    if (changed) save_settings_to_ini();
+}
+
+void draw_driver_tab();
+
+void draw_performance_driver_section() {
+    bool changed = false;
+    float ctrl_w = fminf(520.0f, ImGui::GetContentRegionAvail().x * 0.60f);
+
+    draw_section_heading("Frame Pacing & Overlay");
     static const int kCaps[] = {0, 30, 40, 60, 90, 120};
     static const char *const kCapLabels[] = {"Uncapped (Display Max)", "30 FPS", "40 FPS", "60 FPS", "90 FPS", "120 FPS"};
     int cap_idx = 0;
     for (int i = 0; i < 6; ++i) {
         if (g_cfg.fps_cap == kCaps[i]) { cap_idx = i; break; }
     }
-    ImGui::SetNextItemWidth(560.0f);
+    ImGui::SetNextItemWidth(ctrl_w);
     if (ImGui::Combo("FPS Cap", &cap_idx, kCapLabels, 6)) {
         g_cfg.fps_cap = kCaps[cap_idx];
         changed = true;
     }
 
     static const char *const kPresentModes[] = {
-        "FIFO (Standard VSync - Recommended)",
+        "FIFO (Standard VSync)",
         "Mailbox (Low Latency)"
     };
-    ImGui::SetNextItemWidth(560.0f);
-    if (ImGui::Combo("Swapchain Present Mode", &g_cfg.present_mode, kPresentModes, 2)) changed = true;
+    ImGui::SetNextItemWidth(ctrl_w);
+    if (ImGui::Combo("Present Mode", &g_cfg.present_mode, kPresentModes, 2)) changed = true;
 
-    ImGui::Separator();
-    bool sw_bc = g_cfg.force_sw_bc != 0;
-    if (ImGui::Checkbox("Force Software BC1-BC5 Texture Decode (Mali Compatibility Test)", &sw_bc)) {
-        g_cfg.force_sw_bc = sw_bc ? 1 : 0;
-        changed = true;
-    }
-    bool sw_half = g_cfg.sw_bc_half_res != 0;
-    if (ImGui::Checkbox("Half-Res Software BC Textures (4x Less RAM on Mali)", &sw_half)) {
-        g_cfg.sw_bc_half_res = sw_half ? 1 : 0;
-        changed = true;
-    }
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("Software BCn fallback engages automatically on GPUs lacking hardware BC support.");
-    ImGui::PopStyleColor();
-
-    ImGui::Separator();
     static const char *const kPerfModes[] = {
         "Off",
         "FPS Only",
         "Full Telemetry (FPS, ms, Bat, Temp, RAM, CPU)"
     };
     if (g_cfg.show_fps < 0 || g_cfg.show_fps > 2) g_cfg.show_fps = 0;
-    ImGui::SetNextItemWidth(560.0f);
-    if (ImGui::Combo("Performance Overlay", &g_cfg.show_fps, kPerfModes, 3)) {
-        changed = true;
-    }
+    ImGui::SetNextItemWidth(ctrl_w);
+    if (ImGui::Combo("Performance Overlay", &g_cfg.show_fps, kPerfModes, 3)) changed = true;
+
     bool hide_pills = g_cfg.hide_corner_pills != 0;
-    if (ImGui::Checkbox("Hide Top-Corner Menu & Update Pills (Use L3+R3)", &hide_pills)) {
+    if (ImGui::Checkbox("Hide Top-Corner Menu Pill (Use L3+R3)", &hide_pills)) {
         g_cfg.hide_corner_pills = hide_pills ? 1 : 0;
         changed = true;
     }
 
+    draw_section_heading("Texture Compatibility", true);
+    bool sw_bc = g_cfg.force_sw_bc != 0;
+    if (ImGui::Checkbox("Force Software BC1-BC5 Decode (Mali Test)", &sw_bc)) {
+        g_cfg.force_sw_bc = sw_bc ? 1 : 0;
+        changed = true;
+    }
+    bool sw_half = g_cfg.sw_bc_half_res != 0;
+    if (ImGui::Checkbox("Half-Res Software BC Textures (4x Less RAM)", &sw_half)) {
+        g_cfg.sw_bc_half_res = sw_half ? 1 : 0;
+        changed = true;
+    }
+    ImGui::TextDisabled("Software BCn fallback engages automatically when hardware BC is absent.");
+
     if (changed) save_settings_to_ini();
+
+    draw_section_heading("Vulkan Driver & Shaders", true);
+    draw_driver_tab();
 }
 
 void draw_camera_input_tab() {
@@ -1193,8 +1212,9 @@ void draw_driver_tab() {
             break;
         }
     }
-    ImGui::SetNextItemWidth(560.0f);
-    if (ImGui::BeginCombo("Vulkan Driver (applies on restart)", selected_name[0] ? selected_name : "System Default")) {
+    float drv_w = fminf(500.0f, ImGui::GetContentRegionAvail().x * 0.58f);
+    ImGui::SetNextItemWidth(drv_w);
+    if (ImGui::BeginCombo("Vulkan Driver (Restart)", selected_name[0] ? selected_name : "System Default")) {
         for (int i = 0; i < s_driver_count; ++i) {
             char label[200];
             snprintf(label, sizeof(label), "%s##drv_%d", s_drivers[i].name, i);
@@ -1222,7 +1242,9 @@ void draw_driver_tab() {
                            "Pending change: tap Apply & Restart Game to switch Vulkan driver.");
     }
 
-    if (ImGui::Button("Download Latest Turnip", ImVec2(270.0f, 42.0f))) {
+    float half_btn = (ImGui::GetContentRegionAvail().x - 12.0f) * 0.5f;
+    if (half_btn > 340.0f) half_btn = 340.0f;
+    if (ImGui::Button("Download Latest Turnip", ImVec2(half_btn, 42.0f))) {
         s_was_installed = false;
         if (ogd_android_download_latest_turnip) {
             ogd_android_download_latest_turnip();
@@ -1232,19 +1254,18 @@ void draw_driver_tab() {
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Apply & Restart Game", ImVec2(250.0f, 42.0f))) {
+    if (ImGui::Button("Apply & Restart Game", ImVec2(half_btn, 42.0f))) {
         save_settings_to_ini();
         if (ogd_shader_precompile_flush_sync) ogd_shader_precompile_flush_sync();
         g_open = false;
         if (ogd_android_restart_game) ogd_android_restart_game();
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Import .zip (Setup)", ImVec2(220.0f, 42.0f))) {
+    if (ImGui::Button("Import .zip (Setup)", ImVec2(half_btn, 42.0f))) {
         g_open = false;
         if (ogd_android_open_setup) ogd_android_open_setup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Refresh", ImVec2(120.0f, 42.0f))) {
+    if (ImGui::Button("Refresh Driver List", ImVec2(half_btn, 42.0f))) {
         refresh_list();
     }
 
@@ -1262,11 +1283,13 @@ void draw_driver_tab() {
 
     ImGui::Separator();
     bool safe_vk = (g_cfg.safe_vulkan != 0);
-    if (ImGui::Checkbox("Safe Vulkan Mode (Conservative Fallbacks / No Pipeline Cache — Restart Required)", &safe_vk)) {
+    if (ImGui::Checkbox("Safe Vulkan Mode (No Pipeline Cache - Restart)", &safe_vk)) {
         g_cfg.safe_vulkan = safe_vk ? 1 : 0;
         save_settings_to_ini();
     }
-    ImGui::TextDisabled("Uncheck for better Mali/stock-driver FPS if stable, then tap Apply & Restart Game.");
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Uncheck for better Mali/stock-driver FPS if stable, then tap Apply & Restart Game.");
+    ImGui::PopStyleColor();
 
     ImGui::Separator();
     ImGui::TextColored(ImVec4(0.92f, 0.74f, 0.36f, 1.0f), "Shader Cache & Precompilation");
@@ -1276,8 +1299,8 @@ void draw_driver_tab() {
         if (ogd_shader_cache_stats) {
             ogd_shader_cache_stats(&active_pipes, &recipes, &shaders, &cache_bytes);
         }
-        ImGui::Text("Active Pipelines: %u   |   Recorded Recipes: %u (%u shaders)   |   Driver Cache: %zu KB",
-                    active_pipes, recipes, shaders, (cache_bytes + 1023) / 1024);
+        ImGui::TextWrapped("Pipelines: %u  |  Recipes: %u (%u shaders)  |  Cache: %zu KB",
+                           active_pipes, recipes, shaders, (cache_bytes + 1023) / 1024);
 
         bool precompile_boot = (g_cfg.precompile_shaders != 0);
         if (ImGui::Checkbox("Precompile Shaders on Startup (per-driver Vulkan cache)", &precompile_boot)) {
@@ -1397,60 +1420,144 @@ void draw_system_dlc_tab() {
 }
 
 void draw_menu_overlay() {
+    ImGuiIO &io = ImGui::GetIO();
     ImDrawList *bg = ImGui::GetBackgroundDrawList();
-    bg->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2((float)g_fb_w, (float)g_fb_h), IM_COL32(8, 7, 6, 145));
+    bg->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2((float)g_fb_w, (float)g_fb_h), IM_COL32(6, 9, 11, 145));
 
-    float win_w = fminf(1140.0f, (float)g_fb_w * 0.90f);
-    float win_h = fminf(700.0f, (float)g_fb_h * 0.88f);
-    ImGui::SetNextWindowPos(ImVec2((float)g_fb_w * 0.5f, (float)g_fb_h * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(win_w, win_h), ImGuiCond_Always);
+    float drawer_w = fminf(1240.0f, (float)g_fb_w * 0.72f);
+    float sidebar_w = fminf(310.0f, drawer_w * 0.27f);
+    if (sidebar_w < 220.0f) sidebar_w = 220.0f;
+
+    if (g_pending_tab >= 0 && g_pending_tab < 5) {
+        g_active_tab = g_pending_tab;
+        g_pending_tab = -1;
+    }
+
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(drawer_w, (float)g_fb_h), ImGuiCond_Always);
     if (g_just_opened) {
         ImGui::SetNextWindowFocus();
         g_just_opened = false;
     }
 
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                             ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
-                             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-    bool open_flag = true;
-    if (ImGui::Begin("OpenGrimDawn Settings", &open_flag, flags)) {
-        if (!open_flag) g_open = false;
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar |
+                             ImGuiWindowFlags_NoScrollWithMouse;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    if (ImGui::Begin("##OgdDrawer", nullptr, flags)) {
+        static const char *const kTabNames[5] = {
+            "Display & Graphics",
+            "Performance & Driver",
+            "Controls & Camera",
+            "Audio",
+            "System & DLC"
+        };
 
-        if (ImGui::BeginTabBar("##OgdTabs")) {
-            static const char *const kTabNames[5] = {"Graphics", "Camera & Input", "Audio", "Driver", "System & DLC"};
+        /* Left sidebar */
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 22.0f));
+        ImGui::BeginChild("##DrawerSide", ImVec2(sidebar_w, (float)g_fb_h), ImGuiChildFlags_AlwaysUseWindowPadding);
+        {
+            ImGui::TextColored(ImVec4(0.98f, 0.90f, 0.71f, 1.0f), "OPEN GRIM DAWN");
+            const char *vk_lbl = ogd_vk_driver_label ? ogd_vk_driver_label() : "Vulkan";
+            const char *vk_short = strstr(vk_lbl, "Turnip") ? "Turnip"
+                                 : strstr(vk_lbl, "RADV")   ? "RADV"
+                                 : strstr(vk_lbl, "System") ? "System Vulkan"
+                                                            : vk_lbl;
+            ImGui::TextDisabled("%.0f FPS  |  %.16s", g_stats.fps, vk_short);
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+
             for (int i = 0; i < 5; ++i) {
-                ImGuiTabItemFlags tf = (g_pending_tab == i) ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
-                if (ImGui::BeginTabItem(kTabNames[i], nullptr, tf)) {
+                bool active = (g_active_tab == i);
+                ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+                ImGui::PushStyleColor(ImGuiCol_Button,
+                    active ? ImVec4(0.24f, 0.17f, 0.08f, 0.95f) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered,
+                    active ? ImVec4(0.32f, 0.22f, 0.10f, 0.98f) : ImVec4(0.14f, 0.17f, 0.18f, 0.78f));
+                ImGui::PushStyleColor(ImGuiCol_Border,
+                    active ? ImVec4(0.84f, 0.74f, 0.48f, 0.92f) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                ImGui::PushStyleColor(ImGuiCol_Text,
+                    active ? ImVec4(1.00f, 0.94f, 0.78f, 1.00f) : ImVec4(0.82f, 0.79f, 0.72f, 0.92f));
+                if (ImGui::Button(kTabNames[i], ImVec2(-1.0f, 48.0f))) {
                     g_active_tab = i;
-                    if (g_pending_tab == i) g_pending_tab = -1;
-                    ImGui::BeginChild("##TabBody", ImVec2(0.0f, -54.0f), ImGuiChildFlags_Borders);
-                    switch (i) {
-                        case 0: draw_graphics_tab(); break;
-                        case 1: draw_camera_input_tab(); break;
-                        case 2: draw_audio_tab(); break;
-                        case 3: draw_driver_tab(); break;
-                        case 4: draw_system_dlc_tab(); break;
-                    }
-                    ImGui::EndChild();
-                    ImGui::EndTabItem();
                 }
+                ImGui::PopStyleColor(4);
+                ImGui::PopStyleVar();
             }
-            ImGui::EndTabBar();
-        }
 
-        ImGui::Separator();
-        if (ImGui::Button("Close Menu", ImVec2(170.0f, 38.0f))) {
-            g_open = false;
+            /* Pinned footer actions inside sidebar */
+            float rem_h = ImGui::GetContentRegionAvail().y;
+            if (rem_h > 118.0f) {
+                ImGui::Dummy(ImVec2(0.0f, rem_h - 118.0f));
+            }
+            ImGui::Separator();
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.28f, 0.19f, 0.09f, 0.96f));
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.86f, 0.74f, 0.48f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.00f, 0.93f, 0.74f, 1.00f));
+            if (ImGui::Button("Resume Game", ImVec2(-1.0f, 46.0f))) {
+                g_open = false;
+            }
+            ImGui::PopStyleColor(3);
+            if (ImGui::Button("Launcher & Setup", ImVec2(-1.0f, 42.0f))) {
+                g_open = false;
+                if (ogd_android_open_setup) ogd_android_open_setup();
+            }
         }
-        ImGui::SameLine();
-        if (now_seconds() < g_saved_flash_until) {
-            ImGui::TextColored(ImVec4(0.42f, 0.90f, 0.48f, 1.0f), "Saved scaling.ini");
-            ImGui::SameLine();
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+
+        /* Vertical hairline divider */
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddLine(ImVec2(sidebar_w, 0.0f), ImVec2(sidebar_w, (float)g_fb_h),
+                    IM_COL32(170, 147, 101, 78), 1.0f);
+        dl->AddLine(ImVec2(drawer_w - 1.0f, 0.0f), ImVec2(drawer_w - 1.0f, (float)g_fb_h),
+                    IM_COL32(170, 147, 101, 140), 1.5f);
+
+        /* Right content sheet */
+        ImGui::SameLine(0.0f, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(24.0f, 22.0f));
+        ImGui::BeginChild("##DrawerSheet", ImVec2(drawer_w - sidebar_w - 2.0f, (float)g_fb_h),
+                          ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        {
+            ImGui::TextColored(ImVec4(0.95f, 0.87f, 0.67f, 1.0f), "%s", kTabNames[g_active_tab]);
+            if (now_seconds() < g_saved_flash_until) {
+                ImGui::SameLine(ImGui::GetContentRegionAvail().x - 160.0f);
+                ImGui::TextColored(ImVec4(0.42f, 0.90f, 0.48f, 1.0f), "Saved scaling.ini");
+            }
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+
+            ImGui::BeginChild("##DrawerBody", ImVec2(0.0f, -40.0f), ImGuiChildFlags_None);
+            switch (g_active_tab) {
+                case 0: draw_display_graphics_section(); break;
+                case 1: draw_performance_driver_section(); break;
+                case 2: draw_camera_input_tab(); break;
+                case 3: draw_audio_tab(); break;
+                case 4: draw_system_dlc_tab(); break;
+            }
+            ImGui::EndChild();
+
+            ImGui::Separator();
+            ImGui::TextDisabled("A: Select   ·   B / Start: Close   ·   L1 / R1: Section   ·   Tap outside to close");
         }
-        ImGui::TextDisabled("A: Select  |  B / Start: Close  |  L1 / R1: Tabs  |  Touch");
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
     }
     ImGui::End();
-    g_popup_was_open = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+    ImGui::PopStyleVar();
+
+    bool any_popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+    if (!g_block_outside_close && !any_popup && !g_popup_was_open &&
+        ImGui::IsMouseClicked(0) && io.MousePos.x > drawer_w) {
+        g_open = false;
+    }
+    g_block_outside_close = false;
+    g_popup_was_open = any_popup;
 
     float vx = 0.0f, vy = 0.0f;
     if (ogd_vmouse_get && ogd_vmouse_get(&vx, &vy)) {
