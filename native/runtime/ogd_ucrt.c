@@ -586,12 +586,13 @@ static void u_CIfmod(X86Ctx *ctx)
 }
 
 /* ---- api-ms-win-crt-stdio & filesystem ---- */
-#define OGD_MAX_FILES 128
+#define OGD_MAX_FILES 1024
 #define OGD_FILE_STRIDE 64u
+static pthread_mutex_t u_files_lock = PTHREAD_MUTEX_INITIALIZER;
 static FILE *u_files[OGD_MAX_FILES];
 static uint32_t u_file_table_guest;
 
-static void u_ensure_files(void)
+static void u_ensure_files_locked(void)
 {
     if (u_file_table_guest) return;
     u_file_table_guest = rt_heap_alloc(OGD_MAX_FILES * OGD_FILE_STRIDE, 1);
@@ -600,9 +601,16 @@ static void u_ensure_files(void)
     u_files[2] = stderr;
 }
 
-static int u_file_idx(uint32_t gf)
+static void u_ensure_files(void)
 {
-    u_ensure_files();
+    pthread_mutex_lock(&u_files_lock);
+    u_ensure_files_locked();
+    pthread_mutex_unlock(&u_files_lock);
+}
+
+static int u_file_idx_locked(uint32_t gf)
+{
+    u_ensure_files_locked();
     if (!gf || gf < u_file_table_guest) return -1;
     uint32_t off = gf - u_file_table_guest;
     if ((off % OGD_FILE_STRIDE) != 0) return -1;
@@ -611,22 +619,38 @@ static int u_file_idx(uint32_t gf)
     return (int)idx;
 }
 
+static int u_file_idx(uint32_t gf)
+{
+    pthread_mutex_lock(&u_files_lock);
+    int r = u_file_idx_locked(gf);
+    pthread_mutex_unlock(&u_files_lock);
+    return r;
+}
+
 static FILE *u_file_host(uint32_t gf)
 {
-    int i = u_file_idx(gf);
-    return i >= 0 ? u_files[i] : NULL;
+    pthread_mutex_lock(&u_files_lock);
+    int i = u_file_idx_locked(gf);
+    FILE *fp = i >= 0 ? u_files[i] : NULL;
+    pthread_mutex_unlock(&u_files_lock);
+    return fp;
 }
 
 static uint32_t u_file_alloc(FILE *fp)
 {
     if (!fp) return 0;
-    u_ensure_files();
+    pthread_mutex_lock(&u_files_lock);
+    u_ensure_files_locked();
     for (int i = 3; i < OGD_MAX_FILES; i++) {
         if (!u_files[i]) {
             u_files[i] = fp;
-            return u_file_table_guest + (uint32_t)i * OGD_FILE_STRIDE;
+            uint32_t handle = u_file_table_guest + (uint32_t)i * OGD_FILE_STRIDE;
+            pthread_mutex_unlock(&u_files_lock);
+            return handle;
         }
     }
+    pthread_mutex_unlock(&u_files_lock);
+    rt_log("UCRT u_file_alloc FAILED: slots full (max=%d)", OGD_MAX_FILES);
     fclose(fp);
     return 0;
 }
@@ -1072,11 +1096,17 @@ static void u_fopen_s(X86Ctx *ctx)
 
 static void u_fclose(X86Ctx *ctx)
 {
-    int idx = u_file_idx(A(0));
-    if (idx < 0) { RET(-1); return; }
+    pthread_mutex_lock(&u_files_lock);
+    int idx = u_file_idx_locked(A(0));
+    if (idx < 0) {
+        pthread_mutex_unlock(&u_files_lock);
+        RET(-1);
+        return;
+    }
     FILE *fp = u_files[idx];
-    int rc = (idx >= 3) ? fclose(fp) : 0;
     if (idx >= 3) u_files[idx] = NULL;
+    pthread_mutex_unlock(&u_files_lock);
+    int rc = (idx >= 3) ? fclose(fp) : 0;
     RET((uint32_t)rc);
 }
 
@@ -1535,8 +1565,42 @@ static void u_qsort(X86Ctx *ctx)
 }
 
 /* ---- VCRUNTIME140 ---- */
-static void v_memcpy(X86Ctx *ctx) { memcpy(rt_ptr(A(0)), rt_ptr(A(1)), A(2)); RET(A(0)); }
-static void v_memmove(X86Ctx *ctx) { memmove(rt_ptr(A(0)), rt_ptr(A(1)), A(2)); RET(A(0)); }
+static void v_memcpy(X86Ctx *ctx)
+{
+    uint32_t dst = A(0), src = A(1), n = A(2);
+    if (!n) { RET(dst); return; }
+    if (!dst || !src) {
+        static int s_null_warn = 0;
+        if (s_null_warn < 16) {
+            s_null_warn++;
+            rt_log("OGD_WARN: memcpy NULL ptr dst=%#x src=%#x n=%u ret=%#x",
+                   dst, src, n, ctx->esp ? ld32(ctx->esp) : 0u);
+        }
+        if (dst && !src) memset(rt_ptr(dst), 0, n);
+        RET(dst);
+        return;
+    }
+    memcpy(rt_ptr(dst), rt_ptr(src), n);
+    RET(dst);
+}
+static void v_memmove(X86Ctx *ctx)
+{
+    uint32_t dst = A(0), src = A(1), n = A(2);
+    if (!n) { RET(dst); return; }
+    if (!dst || !src) {
+        static int s_null_warn = 0;
+        if (s_null_warn < 16) {
+            s_null_warn++;
+            rt_log("OGD_WARN: memmove NULL ptr dst=%#x src=%#x n=%u ret=%#x",
+                   dst, src, n, ctx->esp ? ld32(ctx->esp) : 0u);
+        }
+        if (dst && !src) memset(rt_ptr(dst), 0, n);
+        RET(dst);
+        return;
+    }
+    memmove(rt_ptr(dst), rt_ptr(src), n);
+    RET(dst);
+}
 static void v_memset(X86Ctx *ctx) { memset(rt_ptr(A(0)), (int)A(1), A(2)); RET(A(0)); }
 static void v_memchr(X86Ctx *ctx)
 {

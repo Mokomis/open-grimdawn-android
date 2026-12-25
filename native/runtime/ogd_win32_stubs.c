@@ -88,7 +88,7 @@ uint32_t host_pad_rumble(uint32_t index, uint16_t left, uint16_t right)
 #endif /* !__ANDROID__ && !OGD_USE_VULKAN_BACKEND */
 
 /* ---- KERNEL32 gaps (files, thread helpers, strings) ---- */
-#define OGD_F_MAX 512
+#define OGD_F_MAX 1024
 #define OGD_F_HANDLE_BASE 0x70000100u
 #define OGD_MAP_MAX 1024
 #define OGD_MAP_HANDLE_BASE 0x70001000u
@@ -366,6 +366,7 @@ static void k_CreateFileA(X86Ctx *ctx)
         }
     }
     pthread_mutex_unlock(&f_lock);
+    rt_log("CreateFileA FAILED: f_slots full (max=%d) path=%s", OGD_F_MAX, path);
     free(rb);
     close(fd);
     RET(0xFFFFFFFFu);
