@@ -4,11 +4,11 @@
 
 # Open Grim Dawn (Android)
 
-> **Major changes!**
+> **Redesigned Launcher, Installer & In-Game Menu!**
 >
-> It turns out that I essentially needed to support both the Steam and GOG versions separately, which means different installers behind the scenes. The previous one mixed files and that led to problems.
+> Inspired by Elden Native's launcher and in-game menu flow, Open Grim Dawn now opens into a **Title-Screen Launcher** with a **1-Screen Auto-Detecting Installer**, a top-bar release update pill, and a **left-docked two-column in-game settings drawer** (`L3 + R3`) with full controller and D-Pad navigation.
 >
-> The new installer has a Wizard and will ask you to choose which version of the game you are installing from. Any game saves should remain unaffected.
+> Steam and GOG `v1.3.1.2` installations remain cleanly separated in isolated folders so files never mix, and existing game saves remain unaffected.
 
 Android compatibility runtime and native Vulkan renderer for **Grim Dawn**, built with static x86-to-ARM64 binary translation, a native Direct3D 11 → Vulkan 1.1/1.2/1.3 graphics backend, XInput gamepad & virtual mouse controls, an in-game Dear ImGui settings overlay, custom UI font support, and POSIX LAN multiplayer.
 
@@ -95,8 +95,8 @@ Any expansions or DLCs you own can be imported inside your main PC folder, from 
 - **Mods That Work (`mods/<modname>/` & `settings/text_en/`):**
   - Standard Grim Dawn mods built strictly out of game data — `.arz` databases, `.arc` asset archives, custom maps, textures, audio, text overrides, and **Lua 5.1** scripts (launched via **Custom Game**), provided the mod supports Grim Dawn `v1.3.1.2`.
   - Examples of supported mod types: total conversions & mastery packs (**Reign of Terror**, **Dawn of Masteries**, **Grimarillion**), balance/drop mods (**Smash N Grab**), text/UI color overrides (**Rainbow Filter** via `settings/text_*/`), custom campaigns, and community translations.
-- **Built-in `.zip` Installer (`Manage Install → Rainbow Filter & Mods`):**
-  - Open Grim Dawn does **not** bundle copyrighted Grim Dawn localization files or third-party mods inside the APK. Instead, download the community **Rainbow Filter `.zip`** (matching your game version/language) or any compatible custom mod `.zip` and import it directly from **Manage Install** with one tap.
+- **Built-in `.zip` Installer (`Mods & Rainbow Filter`):**
+  - Open Grim Dawn does **not** bundle copyrighted Grim Dawn localization files or third-party mods inside the APK. Instead, download the community **Rainbow Filter `.zip`** (matching your game version/language) or any compatible custom mod `.zip` and import it directly from **Mods & Rainbow Filter** on the launcher home screen with one tap.
   - **Rainbow Filter (`Install Rainbow ZIP`):** Auto-detects `settings/text_*/` or flat `tags_*.txt` archives, extracts safely with zip-slip checks, and adds **Enable / Disable / Remove** toggles without re-importing. Works across languages and palettes.
   - **Custom Mods (`Install Mod (.zip)`):** Auto-detects `mods/<ModName>/` or `<ModName>/{database,resources}/` archives, lists installed mods with size and status, and provides **Enable / Disable / Remove** toggles while protecting official DLC folders (`survivalmode`, `gdx1`–`gdx3`).
 - **Mods & External Tools That Will NOT Work on Android:**
@@ -111,38 +111,44 @@ Any expansions or DLCs you own can be imported inside your main PC folder, from 
 Open Grim Dawn keeps **Steam** (`.../files/steam/`) and **GOG** (`.../files/gog/`) cleanly separated inside `Android/data/org.opengrimdawn.android/files/` on your chosen drive for simple setup and one-tap removal:
 
 1. Update Grim Dawn on PC (Steam or GOG) to **`v1.3.1.2`**, then copy the root `Grim Dawn` folder (and any standalone DLC folders) to your device or microSD card.
-2. Install the Open Grim Dawn APK and launch it to start the **6-Step Setup Wizard**:
-   - **Step 1 — Choose Game Edition:** Pick **GOG (`v1.3.1.2`)** or **STEAM (`v1.3.1.2` 32-bit)** so the installer targets the matching edition runtime and isolated folder.
-   - **Step 2 — Install Location:** Pick **Internal Storage** (`.../Android/data/org.opengrimdawn.android/files`) or **SD Card** *(automatically detected when a microSD card is inserted)*.
-   - **Step 3 — Game Files, DLC & Saves:** Select your Grim Dawn PC folder, optional standalone DLC folders, and optional save backup import — no PC helper script needed (`rebased/` is generated on-device).
-   - **Step 4 — Vulkan Driver & GPU Compatibility:** Uses **System Default** or imports/downloads **Turnip / AdrenoTools** drivers, and automatically detects ARM Mali GPUs to offer safe defaults.
-   - **Step 5 — UI Scale & Shaders:** Sets the 1080p handheld UI Scale (`Standard 0.5x`, `Large 0.60x`, or `Extra Large 0.70x Recommended` so inventory and bottom bars never clip) and shader precompilation.
-   - **Step 6 — Review & Install:** Copies archives, rebases binaries, applies saves/drivers, and launches directly.
-3. **Save Backup & Restore:** Because Android deletes `Android/data/...` folders when an app is uninstalled, use **Export Saves (Backup)** in **Manage Install** to back up your `save/` folder anywhere on your device or SD card, and **Import Saves (Restore)** whenever reinstalling or switching editions/storage.
+2. Install the Open Grim Dawn APK and open the **Title-Screen Launcher**:
+   - **Hero Backdrop & Quick Controls:** Features a dark-fantasy hero backdrop, circular gold-framed crest, a one-tap **`GOG | STEAM`** edition toggle pill in the top-right corner, a **`Logs`** shortcut, and a top-bar **`Up To Date`** / glowing pulsing **`● Update Available`** release notifier.
+   - **Primary Actions & Unified Sub-Pages:** Tap **`Play`** (or **`+ Add Grim Dawn`** when not yet installed) to launch directly, or open **`Mods & Rainbow Filter`**, **`Saves & DLC`**, and **`Settings`** (Vulkan driver, shader precompilation, and crash/diagnostic reports).
+3. Use the **1-Screen Auto-Detecting Installer (`Install Grim Dawn`)**:
+   - Pick your install target — **Internal Storage** (`.../Android/data/org.opengrimdawn.android/files`) or **SD Card** *(automatically detected with free space shown when inserted)*.
+   - Select your root **`Grim Dawn/`** PC folder *(containing the 32-bit binaries and `database/`, not `x64/`)* and optional standalone DLC folders via **`+ Separate DLC Folder`**.
+   - The installer automatically detects **GOG vs. Steam `v1.3.1.2`** and bundled DLCs, rebases the 6 PE32 binaries on-device (no PC helper script needed), and applies smart defaults (**`0.82×` Extra Large 1080p UI scale**, **Shader Precompile On**, and safe GPU/driver defaults).
+4. **Save Backup & Restore (`Saves & DLC`):** Because Android deletes `Android/data/...` folders when an app is uninstalled, use **Export Saves (Backup)** in **Saves & DLC** to back up your `save/` folder anywhere on your device or SD card, and **Import Saves (Restore)** whenever reinstalling or switching editions/storage.
 
-![Setup & DLC Installer](docs/screenshots/setup_installer.png)
-*6-Step Setup Wizard letting you choose between separate GOG and Steam `v1.3.1.2` installations, manage existing installs, and open Crash / Diagnostic logs.*
+![Open Grim Dawn Title-Screen Launcher](docs/screenshots/launcher_home.png)
+*Elden Native–inspired Title-Screen Launcher with bespoke dark-fantasy artwork, `GOG | STEAM` edition pill, top-bar `Up To Date` / pulsing `● Update Available` notifier, and `Logs` shortcut.*
+
+![1-Screen Install Grim Dawn Screen](docs/screenshots/setup_installer.png)
+*1-Screen auto-detecting installer (`Install Grim Dawn`) with Internal/SD Card storage picker, standalone DLC import, and smart `0.82×` UI / shader precompile / driver defaults.*
 
 ---
 
 ## The In-Game Features Menu (`L3 + R3`)
 
-Open Grim Dawn embeds a custom **Dear ImGui** overlay directly inside the Vulkan render loop, styled in Grim Dawn dark gold. Press **`L3 + R3`** (click both thumbsticks) at any time—or tap the subtle **`Menu [L3+R3]`** pill in the top-left corner—to adjust settings live without restarting.
+Open Grim Dawn embeds a **Dear ImGui** overlay directly inside the Vulkan render loop as a **left-docked two-column drawer** styled in obsidian and Grim Dawn gold. Press **`L3 + R3`** (click both thumbsticks) at any time—or tap the subtle **`Menu [L3+R3]`** pill in the top-left corner—to adjust settings live without restarting.
 
-The menu works seamlessly with **controller navigation (Left Stick / D-Pad / `A` / `B`)**, **Virtual Mouse (`R3`)**, and **touchscreen**, and saves all changes automatically to `scaling.ini`.
+The drawer displays the live **`FPS | Driver`** subtitle at top-left, 5 vertical section buttons along the left rail, a scrollable settings sheet on the right, pinned **`Resume Game`** and **`Launcher & Setup`** buttons at the bottom, and **tap-outside-to-close** over the dimmed game view. It supports full **controller navigation (D-Pad / Left Stick / `A` = Select / `B` or `Start` = Close / `L1` & `R1` = Switch Section)**—automatically pausing Virtual Mouse while open so gamepad focus always works—as well as **touchscreen** input, and saves all changes automatically to `scaling.ini`.
 
 > **Tip — Cursor Mode (`R3`):** Clicking down on the **right joystick (`R3`)** activates **Virtual Mouse / Cursor Mode** anywhere in the game (Left Stick moves the cursor, `A` = Left Click, `B` = Right Click) so you can easily reach any menus, tooltips, or options that cannot be selected with standard controller navigation. Click **`R3`** again to switch back.
 
-| Tab | What's Inside |
+| Section | What's Inside |
 |---|---|
-| **Graphics** | **Quick Performance Presets** (`Low (Budget)`, `Medium (Balanced)`, `High (Odin 3 / Flagship)`), **UI Font** selector, **Upscaler**, **OLED Grading Mode** (7 presets), **Colorblind Filter** (`Protanopia`/`Deuteranopia`/`Tritanopia`), **Anisotropic Filtering** (`8x`/`16x Forced`), **3D Scene Sharpening (RCAS)**, **Pre-UI Subpixel Edge AA**, **Pre-UI Emissive Bloom**, **2x High-Res Shadows**, **FPS Cap**, **Swapchain Present Mode**, and **Mali Software BC / Half-Res Texture** toggles |
-| **Camera & Input** | **Camera & Dash Smoothing** (`Off`, `Standard`, `Extra Smooth`), **Virtual Mouse Mode (`R3`)** toggle, **Controller Rumble / Haptics** (`Off`, `Hits Only`, `Combat & Actions`, `Low`/`Medium`/`High` strength, `Test Rumble`), and **Controller Shortcuts** reference |
+| **Display & Graphics** | **Quick Presets** (`Low (Budget)`, `Medium (Balanced)`, `High (Flagship)`), **UI Font** selector, **Upscaler**, **OLED Grading** (7 presets), **Colorblind Filter** (`Protanopia`/`Deuteranopia`/`Tritanopia`), **Anisotropic Filtering** (`8x`/`16x Forced`), **RCAS Sharpening**, **Pre-UI Subpixel Edge AA**, **Emissive Bloom**, and **2x Shadow Map Resolution (Next Launch)** |
+| **Performance & Driver** | **FPS Cap**, **Present Mode** (`FIFO` / `Mailbox`), **Performance Overlay**, **Hide Top-Corner Menu Pill**, **Force Software BC1-BC5 Decode (Mali Test)** & **Half-Res Software BC Textures (4x Less RAM)**, active Vulkan driver info (**System Default** vs custom **AdrenoTools / Turnip**), **Download Latest Turnip**, **Import `.zip` (Setup)**, **Apply & Restart Game**, **Refresh Driver List**, and **Safe Vulkan Mode (No Pipeline Cache)** |
+| **Controls & Camera** | **Camera & Dash Smoothing** (`Off`, `Standard`, `Extra Smooth`), **Virtual Mouse Mode (`R3`)** toggle, **Controller Rumble / Haptics** (`Off`, `Hits Only`, `Combat & Actions`, `Low`/`Medium`/`High` strength, `Test Rumble`), and **Controller Shortcuts** reference |
 | **Audio** | **Sound Profile** presets (`Original`, `Handheld`, `Headphones`, `Night`), plus real-time sliders for **Dialogue Boost** (`1.0×` – `3.0×`), **Ambient Ducking Floor** (`15%` – `100%`), and **3D Distance Rolloff** (`0.5×` – `2.5×`) |
-| **Driver** | Active Vulkan driver info (**System Default** vs custom **AdrenoTools / Turnip** driver), one-tap **Download Latest Turnip**, **Import `.zip`**, **Apply & Restart**, and **Shader Cache & Precompilation** controls |
-| **System & DLC** | Live **GPU / Frame Rate / Draws-per-Frame / Texture Mode / Swapchain** telemetry, installed status for Base Game, Crucible, and expansions (`gdx1–gdx3`), plus shortcuts to **Manage / Install Files**, **Crash / Diagnostic Report**, and **Save `scaling.ini`** |
+| **System & DLC** | Live **GPU / Frame Rate / Draws-per-Frame / Texture Mode / Swapchain** telemetry, installed status for Base Game, Crucible, and expansions (`gdx1–gdx3`), plus shortcuts to **Launcher & Setup**, **Crash / Diagnostic Report**, and **Save `scaling.ini`** |
 
-![In-Game Dear ImGui Settings Overlay](docs/screenshots/imgui_settings.png)
-*Dear ImGui overlay (`L3 + R3`) showing the Camera & Input tab with Camera & Dash Smoothing, Virtual Mouse toggle, pure combat/action Controller Rumble controls, and Controller Shortcuts.*
+![In-Game Left-Docked Drawer — Display & Graphics](docs/screenshots/imgui_settings.png)
+*Left-docked two-column in-game drawer (`L3 + R3`) on **Display & Graphics** with live `FPS | Driver` subtitle, pinned `Resume Game` / `Launcher & Setup` actions, and tap-outside-to-close footer hints.*
+
+![In-Game Left-Docked Drawer — Performance & Driver](docs/screenshots/imgui_drawer_perf.png)
+***Performance & Driver** section showing the gold gamepad focus ring during D-Pad/Left Stick navigation, frame pacing, Mali texture compatibility toggles, and Vulkan driver controls.*
 
 ---
 
@@ -177,9 +183,10 @@ Because Grim Dawn's legacy Direct3D 11 engine is often **CPU / draw-call bound**
 Beyond getting Grim Dawn running cleanly on ARM64 Vulkan, Open Grim Dawn includes several quality-of-life improvements tailored specifically for handhelds and phones:
 
 - **Combat & Action Controller Rumble / Haptics:** Game-event symbol hooks drive dual-motor Android `VibratorManager` / controller haptics exclusively on combat hits to/from your character, crits, evades, and heavy skill shakes — never triggered by ambient audio or music.
-- **Custom Vulkan Driver Manager & Shader Precompilation:** Built-in **Driver** tab supports **System Default** or **AdrenoTools / Turnip** `.zip` drivers with one-tap download, import, and startup pipeline precompilation.
-- **Separate GOG & Steam `v1.3.1.2` Editions:** Clean 6-step Setup Wizard keeps GOG and Steam binaries, saves, and shader caches isolated in separate folders.
-- **Controller-First & Text Input Polish:** Full XInput support, **Camera & Dash Smoothing**, usable **Skills / Mastery tree & Inventory navigation**, **Virtual Mouse (`R3`)** with cursor parking, native Android keyboard popup for in-game text fields, and a **`0.70×`** 1080p UI scale preset so inventory and bottom HUD bars fit cleanly without clipping.
+- **Custom Vulkan Driver Manager & Shader Precompilation:** Built-in **Performance & Driver** section supports **System Default** or **AdrenoTools / Turnip** `.zip` drivers with one-tap download, import, and startup pipeline precompilation.
+- **Title-Screen Launcher, 1-Screen Installer & Update Pill:** Elden Native–inspired launcher with bespoke artwork, a glowing pulsing **`● Update Available`** notifier in the top bar, a 1-screen auto-detecting installer, and isolated GOG and Steam `v1.3.1.2` folders for binaries, saves, and shader caches.
+- **Mobile TBDR & Native Runtime Performance (`v1.0.34`):** Pre-transitioned SRV-capable render targets eliminate mid-pass TBDR splits (`26 → 23` passes/frame), paired with an O(1) two-level 64 KB dispatch table, `restrict`-annotated lifted shards, and Profile-Guided Optimization (`+16.5%` FPS on Odin 3 Portal 1080p uncapped 3D menu, baseline `armv8-a` / `X86_TSO=1`).
+- **Controller-First & Text Input Polish:** Full XInput support, **Camera & Dash Smoothing**, usable **Skills / Mastery tree & Inventory navigation**, **Virtual Mouse (`R3`)** with cursor parking, automatic Virtual Mouse pause when the `L3+R3` drawer opens, native Android keyboard popup for in-game text fields, and a **`0.82×`** Extra Large 1080p UI scale default (with `0.50×`/`0.60×`/`0.70×`/`0.82×` options) so inventory and bottom HUD bars fit cleanly without clipping.
 - **Readable UI Fonts (Optional, SIL OFL):** Switch live between Grim Dawn's default font and four high-legibility open-source fonts (`Alegreya Sans`, `Atkinson Hyperlegible`, `Inter`, `Lexend`) tuned individually so item tooltips, skill trees, and HUD numbers stay readable on small screens without overflowing UI panels.
 - **Spatial Audio Rebalancing:** Dedicated **Sound Profile** presets plus **Dialogue Boost**, **Ambient Ducking** during NPC speech, and **3D Rolloff** sliders keep voice lines clear over loud combat or water ambience.
 - **OLED Enhancement & Sharpening:** Debanded dark tones, contrast grading, RCAS sharpening, and forced anisotropic filtering tailored for handheld OLED panels.
@@ -208,7 +215,7 @@ Beyond getting Grim Dawn running cleanly on ARM64 Vulkan, Open Grim Dawn include
 To make reporting Mali or device-specific crashes effortless, Open Grim Dawn includes built-in crash detection and one-tap log bundling:
 
 1. **Automatic Post-Crash Detection (Android 11+):** If the previous run ended in a native crash (`SIGSEGV`/`SIGABRT`), Java crash, ANR, or low-memory kill (`ApplicationExitInfo`), the next launch automatically opens the **Previous Crash Detected** screen instead of looping into another crash.
-2. **Manual Access Anytime:** Tap **Crash Report / Logs** on the Setup screen, or press **`L3 + R3` → System & DLC → Crash / Diagnostic Report** in-game.
+2. **Manual Access Anytime:** Tap **Logs** on the launcher top bar (**Launcher → Settings → Crash Report / Logs**), or press **`L3 + R3` → System & DLC → Crash / Diagnostic Report** in-game.
 3. **Privacy-Safe Diagnostic Bundle (`diagnostics/open-grimdawn-crash-report.zip`):**
    - `report.txt`: Device & SoC (`Build.MODEL`, `SOC_MODEL`), Android API level, app version, Vulkan `GPU` & `GPU_CAPS`, auto-preset tier, `scaling.ini` settings, and Android exit history.
    - `scaling.ini`
@@ -240,21 +247,22 @@ Open Grim Dawn includes a native POSIX Winsock (`ws2_32` / `wsock32` / `iphlpapi
 
 | Input | Function |
 |---|---|
-| **Left Stick** | Move character · Navigate Setup/Settings · Move Virtual Mouse when `R3` active |
+| **Left Stick** | Move character · Navigate Launcher & `L3+R3` drawer · Move Virtual Mouse when `R3` active |
 | **Right Stick** | Aim / Camera rotation |
-| **`L3 + R3`** *(click both sticks)* | Open / close **Open Grim Dawn Settings** (`Menu [L3+R3]`) |
+| **`L3 + R3`** *(click both sticks)* | Open / close **Open Grim Dawn** left-docked settings drawer (`Menu [L3+R3]`) |
+| **`L1 / R1`** *(drawer open)* | Switch between sections inside the `L3+R3` settings drawer |
 | **`R3`** *(click Right Stick)* | Toggle **Virtual Mouse Cursor** (`A` = Left Click, `B` = Right Click) |
-| **D-Pad / Face Buttons / Triggers** | Skills, Evade/Dash, Inventory, Skill Tree, NPC Dialogue options |
-| **Touchscreen** | Direct tap support anywhere on menus, HUD, or `Menu [L3+R3]` pill |
+| **D-Pad / Face Buttons / Triggers** | Skills, Evade/Dash, Inventory, Skill Tree, NPC Dialogue · Full drawer navigation (`A` = Select, `B` / `Start` = Close) |
+| **Touchscreen** | Direct tap support on menus, HUD, `Menu [L3+R3]` pill, and tap outside drawer to close |
 
 ---
 
 ## Troubleshooting & Known Limitations
 
-- **Crash right at startup / black screen after import:** Make sure your PC copy is patched to **`v1.3.1.2`**, that you chose the matching **GOG** or **STEAM** edition in the Setup Wizard, and that you selected the **root `Grim Dawn/` folder** (not `x64/`). Look inside `<game_root>/rebased/` to verify the 6 rebased PE files exist.
-- **Loyalist Pack items & Backer Medals missing at Kory the Keeper:** Because Android has no Steam client to verify cosmetic DLC ownership, packs gated by Steam entitlement cannot be claimed directly in-game on Android. **Transferring a PC save that already claimed those items is the only way to use Loyalist Packs 1–4 and Backer Medals** (use **Import Saves (Restore)** in Setup; Crucible and `gdx1–gdx3` work normally without this).
-- **Low FPS or Stuttering on Mid-Range / Mali Devices:** Open `L3 + R3` → **Graphics**, pick **Low (Budget)**, enable **Half-Res Software BC Textures** (if on Mali), and set **FPS Cap** to `30` or `40`.
-- **Upgrading / Reinstalling Without Losing Saves:** Always tap **Export Saves (Backup)** in the Setup screen before uninstalling Android apps, because Android clears `Android/data/org.opengrimdawn.android/files/` on uninstall.
+- **Crash right at startup / black screen after import:** Make sure your PC copy is patched to **`v1.3.1.2`**, that the matching **GOG** or **STEAM** edition pill is active in the launcher (**Install Grim Dawn** auto-detects from your selected folder), and that you selected the **root `Grim Dawn/` folder** (not `x64/`). Look inside `<game_root>/rebased/` to verify the 6 rebased PE files exist.
+- **Loyalist Pack items & Backer Medals missing at Kory the Keeper:** Because Android has no Steam client to verify cosmetic DLC ownership, packs gated by Steam entitlement cannot be claimed directly in-game on Android. **Transferring a PC save that already claimed those items is the only way to use Loyalist Packs 1–4 and Backer Medals** (use **Import Saves (Restore)** in **Launcher → Saves & DLC**; Crucible and `gdx1–gdx3` work normally without this).
+- **Low FPS or Stuttering on Mid-Range / Mali Devices:** Open **`L3 + R3` → Display & Graphics**, pick **Low (Budget)**, then check **Performance & Driver** to enable **Half-Res Software BC Textures** (if on Mali) and set **FPS Cap** to `30` or `40`.
+- **Upgrading / Reinstalling Without Losing Saves:** Always tap **Export Saves (Backup)** in **Launcher → Saves & DLC** before uninstalling Android apps, because Android clears `Android/data/org.opengrimdawn.android/files/` on uninstall.
 
 ---
 
