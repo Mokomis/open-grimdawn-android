@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
+import android.graphics.Typeface;
 import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
@@ -21,9 +22,12 @@ import android.os.Looper;
 import android.os.StatFs;
 import android.provider.DocumentsContract;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -77,6 +81,12 @@ public final class OgdSetupActivity extends Activity {
     static final int CURRENT_INSTALL_SCHEMA = 2;
     private static final String LEGACY_SAVES_BACKUP_DIR = "_legacy_saves_backup";
     static final String EXTRA_GAME_ROOT = "game_root";
+
+    private static final int PAGE_HOME = 0;
+    private static final int PAGE_INSTALL = 1;
+    private static final int PAGE_MODS = 2;
+    private static final int PAGE_SAVES = 3;
+    private static final int PAGE_SETTINGS = 4;
 
     private static final int STEP_EDITION = 1;
     private static final int STEP_STORAGE = 2;
@@ -160,12 +170,27 @@ public final class OgdSetupActivity extends Activity {
     /* Shared background-work state */
     private boolean busy;
 
-    /* Wizard state */
+    /* Launcher & page state */
+    private int currentPage = PAGE_HOME;
     private boolean wizardMode;
     private boolean upgradeMigrationRequired;
     private boolean legacyInstallDetected;
     private int legacySaveFileCount;
     private int wizardStep = STEP_EDITION;
+    private OgdUpdateBadge updateBadge;
+    private View homeUpdateDot;
+    private TextView homeSettingsBtn;
+    private Button homePrimaryBtn;
+    private final Runnable updateDotPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed() || updateBadge == null) return;
+            refreshHomeUpdateDot();
+            if ("Checking...".equals(updateBadge.getStatusText())) {
+                mainHandler.postDelayed(this, 600);
+            }
+        }
+    };
     private OgdEditionInstaller selectedEdition = OgdEditionRegistry.defaultEnabled();
     private int selectedStorageIndex = 0;
     private FolderInspection primaryInspection;
@@ -337,7 +362,6 @@ public final class OgdSetupActivity extends Activity {
         boolean needsSchemaUpgrade = prefs.getInt(PREF_INSTALL_SCHEMA, 0) < CURRENT_INSTALL_SCHEMA;
 
         if (!forceSetup && !needsSchemaUpgrade && isBaseInstalled(selectedRoot)) {
-            saveGameRoot(this, selectedRoot);
             ApplicationExitInfo crash = OgdCrashReportActivity.findUnseenCrash(this);
             boolean startupCrash = OgdCrashReportActivity.wasStartupCrash(this);
             if (crash != null || startupCrash) {
@@ -351,42 +375,49 @@ public final class OgdSetupActivity extends Activity {
                 finish();
                 return;
             }
-            launchGame();
-            return;
         }
 
         gpuInfo = OgdGpuDetector.detect(launch);
         initStateFromDevice();
         upgradeMigrationRequired = needsSchemaUpgrade;
-        wizardMode = startWizard || needsSchemaUpgrade || !isBaseInstalled(selectedRoot);
-        wizardStep = STEP_EDITION;
+        wizardMode = false;
+        currentPage = (startWizard && !isBaseInstalled(selectedRoot)) ? PAGE_INSTALL : PAGE_HOME;
+        updateBadge = OgdUpdateBadge.createHeadless(this);
 
         buildShellLayout();
         renderUi();
+        mainHandler.postDelayed(updateDotPoll, 700);
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        mainHandler.removeCallbacks(updateDotPoll);
+        if (updateBadge != null) updateBadge.destroy();
         executor.shutdownNow();
     }
 
     @Override
     public void onBackPressed() {
         if (busy) return;
-        if (wizardMode) {
-            if (wizardStep > STEP_EDITION && !installSucceeded) {
-                wizardStep--;
-                renderUi();
-                return;
-            }
-            if (!upgradeMigrationRequired && isBaseInstalled(selectedRoot)) {
-                wizardMode = false;
-                renderUi();
-                return;
-            }
+        if (currentPage != PAGE_HOME) {
+            currentPage = PAGE_HOME;
+            wizardMode = false;
+            renderUi();
+            return;
         }
         super.onBackPressed();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_B && !busy && currentPage != PAGE_HOME) {
+            currentPage = PAGE_HOME;
+            wizardMode = false;
+            renderUi();
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
     }
 
     private void initStateFromDevice() {
@@ -452,27 +483,358 @@ public final class OgdSetupActivity extends Activity {
     private void buildShellLayout() {
         rootPanel = new LinearLayout(this);
         rootPanel.setOrientation(LinearLayout.VERTICAL);
-        rootPanel.setBackgroundColor(0xff101516);
-        int pad = OgdDialogs.dp(this, 22);
-        rootPanel.setPadding(pad, OgdDialogs.dp(this, 14), pad, OgdDialogs.dp(this, 14));
+        rootPanel.setBackground(OgdDialogs.makeLauncherBackdrop());
 
         headerTitleView = new TextView(this);
-        headerTitleView.setTextSize(21);
-        headerTitleView.setTextColor(0xffe5d3ad);
-        headerTitleView.setGravity(Gravity.CENTER);
-        rootPanel.addView(headerTitleView);
-
         headerSubView = new TextView(this);
-        headerSubView.setTextSize(12.5f);
-        headerSubView.setTextColor(0xffc9c0ae);
-        headerSubView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = OgdDialogs.dp(this, 4);
-        rootPanel.addView(headerSubView, slp);
-
         stepContainer = new LinearLayout(this);
         stepContainer.setOrientation(LinearLayout.VERTICAL);
+        footerRow = new LinearLayout(this);
+        footerRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        setContentView(rootPanel, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void renderUi() {
+        rootPanel.removeAllViews();
+        stepContainer.removeAllViews();
+        footerRow.removeAllViews();
+        wizardProgressBar = null;
+        wizardInstallStatusView = null;
+        stepStatusView = null;
+        manageStatusView = null;
+        homeUpdateDot = null;
+        homeSettingsBtn = null;
+        homePrimaryBtn = null;
+
+        int padX = OgdDialogs.dp(this, 22);
+        int padY = OgdDialogs.dp(this, 14);
+        rootPanel.setPadding(padX, padY, padX, padY);
+
+        if (currentPage == PAGE_HOME) {
+            wizardMode = false;
+            renderLauncherHome();
+        } else if (currentPage == PAGE_INSTALL) {
+            wizardMode = true;
+            renderOneScreenInstall();
+        } else if (currentPage == PAGE_MODS) {
+            wizardMode = false;
+            renderModsPage();
+        } else if (currentPage == PAGE_SAVES) {
+            wizardMode = false;
+            renderSavesPage();
+        } else {
+            wizardMode = false;
+            renderSettingsPage();
+        }
+    }
+
+    private void refreshHomeUpdateDot() {
+        if (homeUpdateDot == null || updateBadge == null) return;
+        String url = updateBadge.getDownloadUrl();
+        homeUpdateDot.setVisibility(url != null && !url.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    private String getAppVersionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private File editionRootForCurrentStorage(OgdEditionInstaller ed) {
+        if (storageTargets == null || storageTargets.isEmpty()) return selectedRoot;
+        int idx = Math.max(0, Math.min(selectedStorageIndex, storageTargets.size() - 1));
+        File base = storageTargets.get(idx).dir;
+        File sub = new File(base, ed.installSubdir());
+        if (isBaseInstalled(sub)) return sub;
+        for (int i = 0; i < storageTargets.size(); ++i) {
+            File alt = new File(storageTargets.get(i).dir, ed.installSubdir());
+            if (isBaseInstalled(alt)) {
+                selectedStorageIndex = i;
+                return alt;
+            }
+        }
+        return sub;
+    }
+
+    private void switchEdition(OgdEditionInstaller ed) {
+        if (busy || ed == null) return;
+        selectedEdition = ed;
+        saveEditionId(this, ed.id());
+        File target = editionRootForCurrentStorage(ed);
+        selectedRoot = target;
+        if (isBaseInstalled(target)) {
+            saveGameRoot(this, target);
+            precompileShaders = readPrecompileSetting(target);
+            safeVulkanMode = readSafeVulkanSetting(target);
+            uiScaleChoice = readUiScaleSetting(target);
+        }
+        renderUi();
+    }
+
+    private String buildCompactEditionSummary(File root, OgdEditionInstaller ed) {
+        if (!isBaseInstalled(root)) {
+            if (upgradeMigrationRequired) {
+                return "Fresh setup required after major update. Select your PC Grim Dawn folder.";
+            }
+            return "Select your 32-bit PC Grim Dawn folder to get started.";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(ed.displayName()).append(" \u00b7 Base");
+        boolean sm0 = hasFileCI(root, "mods", "survivalmode", "database", "survivalmode.arz");
+        boolean sm1 = hasFileCI(root, "survivalmode1", "database", "survivalmode1.arz");
+        boolean sm2 = hasFileCI(root, "survivalmode2", "database", "survivalmode2.arz");
+        boolean sm3 = hasFileCI(root, "survivalmode3", "database", "survivalmode3.arz");
+        if (sm0 || sm1 || sm2 || sm3) sb.append(" + Crucible");
+        if (hasFileCI(root, "gdx1", "database", "GDX1.arz")) sb.append(" + AoM");
+        if (hasFileCI(root, "gdx2", "database", "GDX2.arz")) sb.append(" + FG");
+        if (hasFileCI(root, "gdx3", "database", "GDX3.arz")) sb.append(" + FoA");
+        return sb.toString();
+    }
+
+    private void renderLauncherHome() {
+        boolean wide = getResources().getConfiguration().screenWidthDp > getResources().getConfiguration().screenHeightDp;
+        boolean installed = isBaseInstalled(selectedRoot);
+
+        /* Top bar: crest + version (left), edition pill + Logs (right) */
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        rootPanel.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, OgdDialogs.dp(this, 48)));
+
+        ImageView crest = new ImageView(this);
+        int fgId = getResources().getIdentifier("ic_launcher_foreground", "mipmap", getPackageName());
+        if (fgId != 0) {
+            crest.setImageResource(fgId);
+        } else {
+            crest.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+        }
+        topBar.addView(crest, new LinearLayout.LayoutParams(
+                OgdDialogs.dp(this, 40), OgdDialogs.dp(this, 40)));
+
+        String ver = getAppVersionName();
+        TextView verText = new TextView(this);
+        verText.setText(ver.isEmpty() ? "" : "v" + ver);
+        verText.setTextSize(13);
+        verText.setTextColor(0xffe5c98b);
+        verText.setTypeface(Typeface.SERIF);
+        verText.setLetterSpacing(0.06f);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        vlp.leftMargin = OgdDialogs.dp(this, 8);
+        topBar.addView(verText, vlp);
+
+        /* Segmented GOG | STEAM switcher */
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(0xaa151b1d);
+        pillBg.setStroke(Math.max(1, OgdDialogs.dp(this, 1f)), 0x77aa9365);
+        pillBg.setCornerRadius(OgdDialogs.dp(this, 18f));
+        pill.setBackground(pillBg);
+        int pillPad = OgdDialogs.dp(this, 2);
+        pill.setPadding(pillPad, pillPad, pillPad, pillPad);
+
+        for (final OgdEditionInstaller ed : OgdEditionRegistry.all()) {
+            if (!ed.isEnabled()) continue;
+            boolean sel = selectedEdition.id().equals(ed.id());
+            TextView seg = new TextView(this);
+            seg.setText(ed.displayName());
+            OgdDialogs.styleEditionSegment(seg, sel);
+            seg.setOnClickListener(v -> {
+                if (!sel) switchEdition(ed);
+            });
+            pill.addView(seg, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        topBar.addView(pill, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView logsBtn = new TextView(this);
+        logsBtn.setText("Logs");
+        OgdDialogs.styleTopBarButton(logsBtn);
+        logsBtn.setOnClickListener(v -> openCrashReportScreen());
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.leftMargin = OgdDialogs.dp(this, 10);
+        topBar.addView(logsBtn, llp);
+
+        /* Hero menu body */
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        rootPanel.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setGravity(wide ? (Gravity.START | Gravity.CENTER_VERTICAL)
+                : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        scroll.addView(body, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        int sw = getResources().getConfiguration().screenWidthDp;
+        int panelWidthDp = Math.min(440, Math.round(sw * (wide ? 0.50f : 0.88f)));
+        LinearLayout menu = new LinearLayout(this);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                OgdDialogs.dp(this, panelWidthDp), ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (wide) mlp.leftMargin = OgdDialogs.dp(this, 24);
+        mlp.bottomMargin = OgdDialogs.dp(this, wide ? 12 : 40);
+        body.addView(menu, mlp);
+
+        TextView title = new TextView(this);
+        title.setText("OPEN GRIM DAWN");
+        title.setTextSize(wide ? 32 : 28);
+        title.setTextColor(0xfffae6b6);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setLetterSpacing(0.05f);
+        title.setSingleLine(true);
+        title.setGravity(wide ? Gravity.START : Gravity.CENTER);
+        title.setShadowLayer(OgdDialogs.dp(this, 5f), 0, 2, 0xff000000);
+        title.setPadding(OgdDialogs.dp(this, wide ? 16 : 0), 0, 0, 0);
+        menu.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText(buildCompactEditionSummary(selectedRoot, selectedEdition));
+        sub.setTextSize(13);
+        sub.setTextColor(installed ? 0xffb8af9c : 0xffd7bd7b);
+        sub.setGravity(wide ? Gravity.START : Gravity.CENTER);
+        sub.setPadding(OgdDialogs.dp(this, wide ? 18 : 0), OgdDialogs.dp(this, 4), 0, OgdDialogs.dp(this, 18));
+        menu.addView(sub);
+
+        int rowGap = OgdDialogs.dp(this, 6);
+
+        if (installed) {
+            homePrimaryBtn = new Button(this);
+            homePrimaryBtn.setText("Play");
+            OgdDialogs.styleLauncherMenuRow(homePrimaryBtn, true, wide);
+            homePrimaryBtn.setEnabled(!busy);
+            homePrimaryBtn.setOnClickListener(v -> launchGame());
+            menu.addView(homePrimaryBtn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            Button modsBtn = new Button(this);
+            modsBtn.setText("Mods & Rainbow Filter");
+            OgdDialogs.styleLauncherMenuRow(modsBtn, false, wide);
+            modsBtn.setOnClickListener(v -> {
+                currentPage = PAGE_MODS;
+                renderUi();
+            });
+            LinearLayout.LayoutParams modLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            modLp.topMargin = rowGap;
+            menu.addView(modsBtn, modLp);
+
+            Button savesBtn = new Button(this);
+            savesBtn.setText("Saves & DLC");
+            OgdDialogs.styleLauncherMenuRow(savesBtn, false, wide);
+            savesBtn.setOnClickListener(v -> {
+                currentPage = PAGE_SAVES;
+                renderUi();
+            });
+            LinearLayout.LayoutParams savLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            savLp.topMargin = rowGap;
+            menu.addView(savesBtn, savLp);
+        } else {
+            homePrimaryBtn = new Button(this);
+            homePrimaryBtn.setText("+  Add Grim Dawn");
+            OgdDialogs.styleLauncherMenuRow(homePrimaryBtn, true, wide);
+            homePrimaryBtn.setEnabled(!busy);
+            homePrimaryBtn.setOnClickListener(v -> {
+                installFinished = false;
+                installSucceeded = false;
+                installStatusText = "";
+                openTreePicker(REQ_WIZARD_PRIMARY_TREE, false);
+            });
+            menu.addView(homePrimaryBtn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        FrameLayout settingsBox = new FrameLayout(this);
+        Button settingsBtn = new Button(this);
+        settingsBtn.setText("Settings");
+        OgdDialogs.styleLauncherMenuRow(settingsBtn, false, wide);
+        settingsBtn.setOnClickListener(v -> {
+            currentPage = PAGE_SETTINGS;
+            renderUi();
+        });
+        settingsBox.addView(settingsBtn, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        homeSettingsBtn = settingsBtn;
+
+        homeUpdateDot = new View(this);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setColor(0xffe5c98b);
+        dotBg.setCornerRadius(OgdDialogs.dp(this, 6f));
+        homeUpdateDot.setBackground(dotBg);
+        FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(
+                OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 8),
+                Gravity.CENTER_VERTICAL | Gravity.END);
+        dotLp.rightMargin = OgdDialogs.dp(this, 20);
+        settingsBox.addView(homeUpdateDot, dotLp);
+        refreshHomeUpdateDot();
+
+        LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        setLp.topMargin = rowGap;
+        menu.addView(settingsBox, setLp);
+
+        if (homePrimaryBtn != null) {
+            final Button focusTarget = homePrimaryBtn;
+            focusTarget.post(() -> {
+                if (!isFinishing() && !isDestroyed() && focusTarget.isAttachedToWindow()) {
+                    focusTarget.requestFocus();
+                }
+            });
+        }
+    }
+
+    private void attachSubPageChrome(String titleText, String subtitleText) {
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        rootPanel.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, OgdDialogs.dp(this, 48)));
+
+        TextView backBtn = new TextView(this);
+        backBtn.setText("\u2190 Back");
+        OgdDialogs.styleTopBarButton(backBtn);
+        backBtn.setEnabled(!busy);
+        backBtn.setOnClickListener(v -> {
+            if (busy) return;
+            currentPage = PAGE_HOME;
+            wizardMode = false;
+            renderUi();
+        });
+        topBar.addView(backBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setTextSize(20);
+        title.setTextColor(0xffe5d3ad);
+        title.setTypeface(Typeface.SERIF, Typeface.BOLD);
+        title.setLetterSpacing(0.03f);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = OgdDialogs.dp(this, 14);
+        topBar.addView(title, tlp);
+
+        if (subtitleText != null && !subtitleText.isEmpty()) {
+            headerSubView.setText(subtitleText);
+            headerSubView.setTextSize(12.5f);
+            headerSubView.setTextColor(0xffb8af9c);
+            headerSubView.setGravity(Gravity.START);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = OgdDialogs.dp(this, 2);
+            rootPanel.addView(headerSubView, slp);
+        }
 
         ScrollView midScroll = new ScrollView(this);
         midScroll.setFillViewport(true);
@@ -480,33 +842,543 @@ public final class OgdSetupActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        mlp.topMargin = OgdDialogs.dp(this, 8);
+        mlp.topMargin = OgdDialogs.dp(this, 10);
         rootPanel.addView(midScroll, mlp);
 
-        footerRow = new LinearLayout(this);
-        footerRow.setOrientation(LinearLayout.HORIZONTAL);
         footerRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         flp.topMargin = OgdDialogs.dp(this, 10);
         rootPanel.addView(footerRow, flp);
-
-        setContentView(rootPanel, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    private void renderUi() {
-        stepContainer.removeAllViews();
-        footerRow.removeAllViews();
-        wizardProgressBar = null;
-        wizardInstallStatusView = null;
-        stepStatusView = null;
+    private void renderOneScreenInstall() {
+        attachSubPageChrome("Install Grim Dawn",
+                "Edition and DLCs are auto-detected from your 32-bit PC Grim Dawn folder.");
 
-        if (wizardMode) {
-            renderWizard();
-        } else {
-            renderManageExisting();
+        int gap = OgdDialogs.dp(this, 8);
+        String summary = (primaryInspection == null)
+                ? "Pick your 32-bit PC Grim Dawn folder to inspect Base + DLC files."
+                : buildFolderInspectionSummary();
+        stepContainer.addView(makeInfoCard(summary));
+
+        if (storageTargets != null && storageTargets.size() > 1) {
+            stepContainer.addView(OgdDialogs.sectionLabel(this, "Install Location", 10));
+            LinearLayout storRow = new LinearLayout(this);
+            storRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams srp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            srp.topMargin = OgdDialogs.dp(this, 6);
+            stepContainer.addView(storRow, srp);
+            for (int i = 0; i < storageTargets.size(); ++i) {
+                final int idx = i;
+                StorageTarget t = storageTargets.get(i);
+                Button b = new Button(this);
+                b.setText(t.label + " (" + formatFreeSpace(t.dir) + ")");
+                OgdDialogs.styleChoiceButton(b, idx == selectedStorageIndex);
+                b.setEnabled(!busy);
+                b.setOnClickListener(v -> {
+                    selectedStorageIndex = idx;
+                    renderUi();
+                });
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                if (i > 0) blp.leftMargin = gap;
+                storRow.addView(b, blp);
+            }
         }
+
+        LinearLayout pickRow = new LinearLayout(this);
+        pickRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams prp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        prp.topMargin = OgdDialogs.dp(this, 10);
+        stepContainer.addView(pickRow, prp);
+
+        Button pickMainBtn = new Button(this);
+        pickMainBtn.setText(primaryInspection == null ? "Select Grim Dawn Folder" : "Pick Different Folder");
+        OgdDialogs.styleChoiceButton(pickMainBtn, primaryInspection == null);
+        pickMainBtn.setEnabled(!busy);
+        pickMainBtn.setOnClickListener(v -> openTreePicker(REQ_WIZARD_PRIMARY_TREE, false));
+        pickRow.addView(pickMainBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button pickDlcBtn = new Button(this);
+        pickDlcBtn.setText(extraDlcInspection == null ? "+ Separate DLC Folder" : "Change Extra DLC Folder");
+        OgdDialogs.styleChoiceButton(pickDlcBtn, false);
+        pickDlcBtn.setEnabled(!busy);
+        pickDlcBtn.setOnClickListener(v -> openTreePicker(REQ_WIZARD_EXTRA_DLC, false));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        dlp.leftMargin = gap;
+        pickRow.addView(pickDlcBtn, dlp);
+
+        String driverNote = (gpuInfo != null && !gpuInfo.isAdreno)
+                ? (safeVulkanMode ? "Safe Vulkan" : "Auto-Tuned System Vulkan")
+                : describeQueuedDriver();
+        TextView defaultsNote = makeInfoCard("Auto defaults: Extra Large UI (0.82x) \u00b7 Shader Precompile On \u00b7 " + driverNote);
+        LinearLayout.LayoutParams dnlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dnlp.topMargin = OgdDialogs.dp(this, 8);
+        stepContainer.addView(defaultsNote, dnlp);
+
+        wizardProgressBar = createThemedProgressBar();
+        wizardProgressBar.setMax(1000);
+        wizardProgressBar.setProgress(installProgressPermille);
+        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, OgdDialogs.dp(this, 16));
+        pblp.topMargin = OgdDialogs.dp(this, 12);
+        stepContainer.addView(wizardProgressBar, pblp);
+
+        wizardInstallStatusView = makeStatusText();
+        wizardInstallStatusView.setText(installStatusText.isEmpty()
+                ? (primaryInspection != null && primaryInspection.valid ? "Ready to install." : "Select your Grim Dawn folder above.")
+                : installStatusText);
+        stepContainer.addView(wizardInstallStatusView);
+        stepStatusView = wizardInstallStatusView;
+
+        addSpacer(footerRow);
+        boolean canInstall = primaryInspection != null && primaryInspection.valid
+                && primaryInspection.versionMismatches.isEmpty() && !busy;
+        Button installBtn = new Button(this);
+        installBtn.setText(busy ? "Installing..." : "Install Grim Dawn");
+        OgdDialogs.styleActionButton(installBtn, true);
+        installBtn.setEnabled(canInstall);
+        installBtn.setOnClickListener(v -> executeWizardInstall());
+        footerRow.addView(installBtn);
+    }
+
+    private void renderModsPage() {
+        attachSubPageChrome("Mods & Rainbow Filter",
+                "Import user-supplied .zip mods into " + selectedEdition.displayName() + " without bundling any game files.");
+        int gap = OgdDialogs.dp(this, 8);
+
+        manageStatusView = makeStatusText();
+
+        OgdModManager.RainbowStatus rbStatus = OgdModManager.inspectRainbow(selectedRoot);
+        LinearLayout rbRow = new LinearLayout(this);
+        rbRow.setOrientation(LinearLayout.HORIZONTAL);
+        stepContainer.addView(rbRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView rbLabel = new TextView(this);
+        rbLabel.setTextSize(12.5f);
+        rbLabel.setTextColor(0xffece5d3);
+        rbLabel.setBackgroundColor(0xff161e20);
+        rbLabel.setPadding(OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 8),
+                OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 8));
+        rbLabel.setText("Rainbow Filter: " + rbStatus.summary);
+        rbRow.addView(rbLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
+
+        Button rbInstallBtn = new Button(this);
+        rbInstallBtn.setText("Install Rainbow ZIP");
+        OgdDialogs.styleChoiceButton(rbInstallBtn, false);
+        rbInstallBtn.setEnabled(!busy);
+        rbInstallBtn.setOnClickListener(v -> openDriverPicker(REQ_INSTALL_RAINBOW_ZIP));
+        LinearLayout.LayoutParams rbilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
+        rbilp.leftMargin = gap;
+        rbRow.addView(rbInstallBtn, rbilp);
+
+        if (rbStatus.installed) {
+            Button rbToggleBtn = new Button(this);
+            rbToggleBtn.setText(rbStatus.enabled ? "Disable" : "Enable");
+            OgdDialogs.styleChoiceButton(rbToggleBtn, rbStatus.enabled);
+            rbToggleBtn.setEnabled(!busy);
+            rbToggleBtn.setOnClickListener(v -> {
+                if (busy || selectedRoot == null) return;
+                boolean next = !rbStatus.enabled;
+                boolean ok = OgdModManager.setRainbowEnabled(selectedRoot, next);
+                renderUi();
+                if (manageStatusView != null) {
+                    manageStatusView.setText(ok
+                            ? "Rainbow Filter " + (next ? "enabled." : "disabled.")
+                            : "Could not toggle Rainbow Filter.");
+                }
+            });
+            LinearLayout.LayoutParams rbtlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f);
+            rbtlp.leftMargin = gap;
+            rbRow.addView(rbToggleBtn, rbtlp);
+
+            Button rbRemoveBtn = new Button(this);
+            rbRemoveBtn.setText("Remove");
+            OgdDialogs.styleChoiceButton(rbRemoveBtn, false);
+            rbRemoveBtn.setEnabled(!busy);
+            rbRemoveBtn.setOnClickListener(v -> {
+                if (busy || selectedRoot == null) return;
+                boolean ok = OgdModManager.removeRainbow(selectedRoot);
+                renderUi();
+                if (manageStatusView != null) {
+                    manageStatusView.setText(ok ? "Rainbow Filter removed." : "Could not remove Rainbow Filter.");
+                }
+            });
+            LinearLayout.LayoutParams rbrlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f);
+            rbrlp.leftMargin = gap;
+            rbRow.addView(rbRemoveBtn, rbrlp);
+        }
+
+        LinearLayout modHeaderRow = new LinearLayout(this);
+        modHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams mhlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mhlp.topMargin = OgdDialogs.dp(this, 12);
+        stepContainer.addView(modHeaderRow, mhlp);
+
+        List<OgdModManager.ModEntry> installedMods = OgdModManager.listMods(selectedRoot);
+        TextView modLabel = new TextView(this);
+        modLabel.setTextSize(12.5f);
+        modLabel.setTextColor(0xffece5d3);
+        modLabel.setBackgroundColor(0xff161e20);
+        modLabel.setPadding(OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 8),
+                OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 8));
+        modLabel.setText(installedMods.isEmpty()
+                ? "Custom Mods: None installed"
+                : "Custom Mods: " + installedMods.size() + " installed");
+        modHeaderRow.addView(modLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
+
+        Button modInstallBtn = new Button(this);
+        modInstallBtn.setText("Install Mod (.zip)");
+        OgdDialogs.styleChoiceButton(modInstallBtn, false);
+        modInstallBtn.setEnabled(!busy);
+        modInstallBtn.setOnClickListener(v -> openDriverPicker(REQ_INSTALL_MOD_ZIP));
+        LinearLayout.LayoutParams milp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
+        milp.leftMargin = gap;
+        modHeaderRow.addView(modInstallBtn, milp);
+
+        for (final OgdModManager.ModEntry mod : installedMods) {
+            LinearLayout mRow = new LinearLayout(this);
+            mRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ml.topMargin = OgdDialogs.dp(this, 6);
+            stepContainer.addView(mRow, ml);
+
+            TextView mName = new TextView(this);
+            mName.setTextSize(12f);
+            mName.setTextColor(mod.enabled ? 0xffece5d3 : 0xff9a9282);
+            mName.setText(mod.name + " (" + OgdModManager.formatSize(mod.sizeBytes) + ") ["
+                    + (mod.enabled ? "Enabled" : "Disabled") + "]");
+            mName.setPadding(OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 6),
+                    OgdDialogs.dp(this, 10), OgdDialogs.dp(this, 6));
+            mRow.addView(mName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+
+            Button mToggle = new Button(this);
+            mToggle.setText(mod.enabled ? "Disable" : "Enable");
+            OgdDialogs.styleChoiceButton(mToggle, mod.enabled);
+            mToggle.setEnabled(!busy);
+            mToggle.setOnClickListener(v -> {
+                if (busy || selectedRoot == null) return;
+                boolean next = !mod.enabled;
+                boolean ok = OgdModManager.setModEnabled(selectedRoot, mod.name, next);
+                renderUi();
+                if (manageStatusView != null) {
+                    manageStatusView.setText(ok
+                            ? mod.name + " " + (next ? "enabled." : "disabled.")
+                            : "Could not toggle mod " + mod.name + ".");
+                }
+            });
+            LinearLayout.LayoutParams mtlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f);
+            mtlp.leftMargin = gap;
+            mRow.addView(mToggle, mtlp);
+
+            Button mRemove = new Button(this);
+            mRemove.setText("Remove");
+            OgdDialogs.styleChoiceButton(mRemove, false);
+            mRemove.setEnabled(!busy);
+            mRemove.setOnClickListener(v -> {
+                if (busy || selectedRoot == null) return;
+                boolean ok = OgdModManager.removeMod(selectedRoot, mod.name, mod.enabled);
+                renderUi();
+                if (manageStatusView != null) {
+                    manageStatusView.setText(ok
+                            ? "Removed mod " + mod.name + "."
+                            : "Could not remove mod " + mod.name + ".");
+                }
+            });
+            LinearLayout.LayoutParams mrlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.55f);
+            mrlp.leftMargin = gap;
+            mRow.addView(mRemove, mrlp);
+        }
+
+        stepContainer.addView(manageStatusView);
+    }
+
+    private void renderSavesPage() {
+        attachSubPageChrome("Saves & DLC",
+                "Manage characters, stashes, and expansion folders for " + selectedEdition.displayName() + ".");
+        int gap = OgdDialogs.dp(this, 8);
+
+        manageChecklistView = makeInfoCard(buildInstalledChecklist(selectedRoot, selectedEdition.displayName()));
+        stepContainer.addView(manageChecklistView);
+
+        LinearLayout saveRow = new LinearLayout(this);
+        saveRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams svrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        svrLp.topMargin = OgdDialogs.dp(this, 12);
+        stepContainer.addView(saveRow, svrLp);
+
+        Button exportSavesBtn = new Button(this);
+        exportSavesBtn.setText("Export Saves");
+        OgdDialogs.styleChoiceButton(exportSavesBtn, false);
+        exportSavesBtn.setEnabled(!busy);
+        exportSavesBtn.setOnClickListener(v -> openTreePicker(REQ_EXPORT_SAVES, true));
+        saveRow.addView(exportSavesBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button importSavesBtn = new Button(this);
+        importSavesBtn.setText("Import Saves");
+        OgdDialogs.styleChoiceButton(importSavesBtn, false);
+        importSavesBtn.setEnabled(!busy);
+        importSavesBtn.setOnClickListener(v -> openTreePicker(REQ_IMPORT_SAVES, false));
+        LinearLayout.LayoutParams islp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        islp.leftMargin = gap;
+        saveRow.addView(importSavesBtn, islp);
+
+        LinearLayout dlcRow = new LinearLayout(this);
+        dlcRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams drp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        drp.topMargin = gap;
+        stepContainer.addView(dlcRow, drp);
+
+        Button addDlcBtn = new Button(this);
+        addDlcBtn.setText("+ Add DLC / Re-import Folder");
+        OgdDialogs.styleChoiceButton(addDlcBtn, false);
+        addDlcBtn.setEnabled(!busy);
+        addDlcBtn.setOnClickListener(v -> openTreePicker(REQ_MANAGE_IMPORT_TREE, false));
+        dlcRow.addView(addDlcBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button reinstallBtn = new Button(this);
+        reinstallBtn.setText("Re-run 1-Screen Installer");
+        OgdDialogs.styleChoiceButton(reinstallBtn, false);
+        reinstallBtn.setEnabled(!busy);
+        reinstallBtn.setOnClickListener(v -> {
+            installFinished = false;
+            installSucceeded = false;
+            installStatusText = "";
+            currentPage = PAGE_INSTALL;
+            renderUi();
+        });
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rlp.leftMargin = gap;
+        dlcRow.addView(reinstallBtn, rlp);
+
+        manageStatusView = makeStatusText();
+        stepContainer.addView(manageStatusView);
+    }
+
+    private void renderSettingsPage() {
+        attachSubPageChrome("Settings",
+                "Graphics driver, UI scale, install storage, updates, and diagnostics.");
+        int gap = OgdDialogs.dp(this, 8);
+
+        /* Storage */
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Install Location", 0));
+        LinearLayout storageRow = new LinearLayout(this);
+        storageRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams srp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srp.topMargin = OgdDialogs.dp(this, 6);
+        stepContainer.addView(storageRow, srp);
+        String selPath = selectedRoot != null ? selectedRoot.getAbsolutePath() : "";
+        boolean hasSd = false;
+        for (int i = 0; i < storageTargets.size(); ++i) {
+            final StorageTarget target = storageTargets.get(i);
+            final int idx = i;
+            if (target.isSdCard) hasSd = true;
+            File candidateEd = new File(target.dir, selectedEdition.installSubdir());
+            final File chooseDir = isBaseInstalled(candidateEd) || !isBaseInstalled(target.dir)
+                    ? candidateEd : target.dir;
+            boolean isSel = selPath.equals(target.dir.getAbsolutePath())
+                    || selPath.equals(candidateEd.getAbsolutePath());
+            Button btn = new Button(this);
+            btn.setText(target.label + " (" + formatFreeSpace(target.dir) + ")");
+            OgdDialogs.styleChoiceButton(btn, isSel);
+            btn.setEnabled(!busy);
+            btn.setOnClickListener(v -> {
+                if (busy) return;
+                selectedStorageIndex = idx;
+                selectedRoot = isBaseInstalled(target.dir) && !isBaseInstalled(candidateEd) ? target.dir : chooseDir;
+                if (isBaseInstalled(selectedRoot)) saveGameRoot(this, selectedRoot);
+                renderUi();
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) blp.leftMargin = gap;
+            storageRow.addView(btn, blp);
+        }
+        if (!hasSd) {
+            Button noSd = new Button(this);
+            noSd.setText("SD Card (Not Inserted)");
+            OgdDialogs.styleChoiceButton(noSd, false);
+            noSd.setEnabled(false);
+            noSd.setAlpha(0.5f);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (!storageTargets.isEmpty()) blp.leftMargin = gap;
+            storageRow.addView(noSd, blp);
+        }
+        managePathView = new TextView(this);
+        managePathView.setTextSize(11);
+        managePathView.setTextColor(0xff9a9282);
+        managePathView.setText("Folder: " + (selectedRoot != null ? selectedRoot.getAbsolutePath() : "Unavailable"));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = OgdDialogs.dp(this, 4);
+        stepContainer.addView(managePathView, plp);
+
+        /* Driver */
+        if (gpuInfo != null && !gpuInfo.isAdreno) {
+            stepContainer.addView(OgdDialogs.sectionLabel(this, "GPU Compatibility (Mali / System Vulkan)", 12));
+            LinearLayout maliRow = new LinearLayout(this);
+            maliRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.topMargin = OgdDialogs.dp(this, 6);
+            stepContainer.addView(maliRow, dlp);
+
+            manageDriverView = new TextView(this);
+            manageDriverView.setTextSize(12.5f);
+            manageDriverView.setTextColor(0xffece5d3);
+            manageDriverView.setBackgroundColor(0xff161e20);
+            manageDriverView.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6),
+                    OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
+            manageDriverView.setText("GPU: " + gpuInfo.displaySummary());
+            maliRow.addView(manageDriverView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
+
+            boolean curSafe = readSafeVulkanSetting(selectedRoot);
+            Button autoBtn = new Button(this);
+            autoBtn.setText("Auto-Tuned");
+            OgdDialogs.styleChoiceButton(autoBtn, !curSafe);
+            autoBtn.setEnabled(!busy);
+            autoBtn.setOnClickListener(v -> applyManageSafeVulkan(false));
+            LinearLayout.LayoutParams abl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f);
+            abl.leftMargin = gap;
+            maliRow.addView(autoBtn, abl);
+
+            Button safeBtn = new Button(this);
+            safeBtn.setText("Safe Mode (safe_vulkan)");
+            OgdDialogs.styleChoiceButton(safeBtn, curSafe);
+            safeBtn.setEnabled(!busy);
+            safeBtn.setOnClickListener(v -> applyManageSafeVulkan(true));
+            LinearLayout.LayoutParams sbl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
+            sbl.leftMargin = gap;
+            maliRow.addView(safeBtn, sbl);
+
+            stepContainer.addView(OgdDialogs.sectionLabel(this, "Custom Local Vulkan Driver (e.g. RADV Exynos)", 10));
+            LinearLayout drvRow = new LinearLayout(this);
+            drvRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams cdlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cdlp.topMargin = OgdDialogs.dp(this, 6);
+            stepContainer.addView(drvRow, cdlp);
+
+            TextView drvNameView = new TextView(this);
+            drvNameView.setTextSize(12.5f);
+            drvNameView.setTextColor(0xffece5d3);
+            drvNameView.setBackgroundColor(0xff161e20);
+            drvNameView.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6),
+                    OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
+            drvNameView.setText("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
+            drvRow.addView(drvNameView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+
+            Button selDrvBtn = new Button(this);
+            selDrvBtn.setText("Select Driver");
+            OgdDialogs.styleChoiceButton(selDrvBtn, false);
+            selDrvBtn.setEnabled(!busy);
+            selDrvBtn.setOnClickListener(v -> showExistingDriverPicker(OgdDriverManager.listDrivers(this), false));
+            LinearLayout.LayoutParams sdl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f);
+            sdl.leftMargin = gap;
+            drvRow.addView(selDrvBtn, sdl);
+
+            Button impDrvBtn = new Button(this);
+            impDrvBtn.setText("Import .zip");
+            OgdDialogs.styleChoiceButton(impDrvBtn, false);
+            impDrvBtn.setEnabled(!busy);
+            impDrvBtn.setOnClickListener(v -> openDriverPicker(REQ_IMPORT_DRIVER_NOW));
+            LinearLayout.LayoutParams idl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f);
+            idl.leftMargin = gap;
+            drvRow.addView(impDrvBtn, idl);
+        } else {
+            stepContainer.addView(OgdDialogs.sectionLabel(this, "GPU Driver (Adreno / Turnip)", 12));
+            LinearLayout drvRow = new LinearLayout(this);
+            drvRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.topMargin = OgdDialogs.dp(this, 6);
+            stepContainer.addView(drvRow, dlp);
+
+            manageDriverView = new TextView(this);
+            manageDriverView.setTextSize(12.5f);
+            manageDriverView.setTextColor(0xffece5d3);
+            manageDriverView.setBackgroundColor(0xff161e20);
+            manageDriverView.setPadding(OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6),
+                    OgdDialogs.dp(this, 8), OgdDialogs.dp(this, 6));
+            manageDriverView.setText("Vulkan Driver: " + OgdDriverManager.getSelectedDriverName(this));
+            drvRow.addView(manageDriverView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+
+            Button selDrvBtn = new Button(this);
+            selDrvBtn.setText("Select Driver");
+            OgdDialogs.styleChoiceButton(selDrvBtn, false);
+            selDrvBtn.setEnabled(!busy);
+            selDrvBtn.setOnClickListener(v -> showExistingDriverPicker(OgdDriverManager.listDrivers(this), false));
+            LinearLayout.LayoutParams sdl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f);
+            sdl.leftMargin = gap;
+            drvRow.addView(selDrvBtn, sdl);
+
+            Button dlTurnipBtn = new Button(this);
+            dlTurnipBtn.setText("Download Turnip");
+            OgdDialogs.styleChoiceButton(dlTurnipBtn, false);
+            dlTurnipBtn.setEnabled(!busy);
+            dlTurnipBtn.setOnClickListener(v -> downloadTurnipNow());
+            LinearLayout.LayoutParams dtl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f);
+            dtl.leftMargin = gap;
+            drvRow.addView(dlTurnipBtn, dtl);
+
+            Button impDrvBtn = new Button(this);
+            impDrvBtn.setText("Import .zip");
+            OgdDialogs.styleChoiceButton(impDrvBtn, false);
+            impDrvBtn.setEnabled(!busy);
+            impDrvBtn.setOnClickListener(v -> openDriverPicker(REQ_IMPORT_DRIVER_NOW));
+            LinearLayout.LayoutParams idl = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.65f);
+            idl.leftMargin = gap;
+            drvRow.addView(impDrvBtn, idl);
+        }
+
+        /* UI Scale */
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "In-Game UI Scale (1080p Handhelds)", 12));
+        String curScale = readUiScaleSetting(selectedRoot);
+        addUiScaleButtons(stepContainer, curScale, scale -> {
+            try {
+                writeUiScaleSetting(selectedRoot, scale);
+                uiScaleChoice = scale;
+                renderUi();
+                if (manageStatusView != null) {
+                    manageStatusView.setText("In-game UI Scale set to " + describeUiScale(scale) + ".");
+                }
+            } catch (IOException ex) {
+                if (manageStatusView != null) {
+                    manageStatusView.setText("Failed to update options.txt: " + ex.getMessage());
+                }
+            }
+        });
+
+        /* Diagnostics & Updates */
+        stepContainer.addView(OgdDialogs.sectionLabel(this, "Diagnostics & Updates", 12));
+        LinearLayout diagRow = new LinearLayout(this);
+        diagRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams dglp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dglp.topMargin = OgdDialogs.dp(this, 6);
+        stepContainer.addView(diagRow, dglp);
+
+        Button crashBtn = new Button(this);
+        crashBtn.setText("Crash Report / Logs");
+        OgdDialogs.styleChoiceButton(crashBtn, false);
+        crashBtn.setOnClickListener(v -> openCrashReportScreen());
+        diagRow.addView(crashBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button updateBtn = OgdUpdateBadge.createInlineButton(this);
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ulp.leftMargin = gap;
+        diagRow.addView(updateBtn, ulp);
+
+        manageStatusView = makeStatusText();
+        stepContainer.addView(manageStatusView);
     }
 
     private void renderWizard() {
@@ -1664,20 +2536,45 @@ public final class OgdSetupActivity extends Activity {
 
     private void inspectFolderAsync(Uri treeUri, boolean extraDlcOnly) {
         busy = true;
+        if (!extraDlcOnly) {
+            currentPage = PAGE_INSTALL;
+            installStatusText = "Inspecting selected folder...";
+            installFinished = false;
+            installSucceeded = false;
+        }
         renderUi();
         executor.execute(() -> {
             FolderInspection res = inspectTree(treeUri, selectedEdition, extraDlcOnly);
+            OgdEditionInstaller detected = selectedEdition;
+            if (!extraDlcOnly && (!res.valid || !res.versionMismatches.isEmpty())) {
+                for (OgdEditionInstaller cand : OgdEditionRegistry.all()) {
+                    if (!cand.isEnabled() || cand.id().equals(selectedEdition.id())) continue;
+                    FolderInspection alt = inspectTree(treeUri, cand, false);
+                    if (alt.valid && alt.versionMismatches.isEmpty()) {
+                        res = alt;
+                        detected = cand;
+                        break;
+                    }
+                }
+            }
+            final FolderInspection finalRes = res;
+            final OgdEditionInstaller finalEd = detected;
             mainHandler.post(() -> {
                 busy = false;
                 if (extraDlcOnly) {
-                    if (res.valid) {
-                        extraDlcInspection = res;
+                    if (finalRes.valid) {
+                        extraDlcInspection = finalRes;
                     } else if (stepStatusView != null) {
-                        stepStatusView.setText("Extra DLC folder error: " + res.errorMessage);
+                        stepStatusView.setText("Extra DLC folder error: " + finalRes.errorMessage);
                         return;
                     }
                 } else {
-                    primaryInspection = res;
+                    selectedEdition = finalEd;
+                    primaryInspection = finalRes;
+                    installStatusText = finalRes.valid && finalRes.versionMismatches.isEmpty()
+                            ? "Detected " + finalEd.displayName() + " \u2014 ready to install."
+                            : (finalRes.errorMessage != null ? finalRes.errorMessage : "Check folder warnings above.");
+                    currentPage = PAGE_INSTALL;
                 }
                 renderUi();
             });
@@ -1965,13 +2862,15 @@ public final class OgdSetupActivity extends Activity {
                             .apply();
                 }
 
-                updateInstallProgress(1000, "Installation complete! Tap Play Grim Dawn to launch.");
+                updateInstallProgress(1000, "Installation complete!");
                 mainHandler.post(() -> {
                     busy = false;
                     installFinished = true;
                     installSucceeded = true;
                     upgradeMigrationRequired = false;
                     legacyInstallDetected = false;
+                    currentPage = PAGE_HOME;
+                    wizardMode = false;
                     renderUi();
                 });
             } catch (Exception ex) {
