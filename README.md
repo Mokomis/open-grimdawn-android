@@ -118,7 +118,9 @@ Open Grim Dawn keeps **Steam** (`.../files/steam/`) and **GOG** (`.../files/gog/
    - Pick your install target — **Internal Storage** (`.../Android/data/org.opengrimdawn.android/files`) or **SD Card** *(automatically detected with free space shown when inserted)*.
    - Select your root **`Grim Dawn/`** PC folder *(containing the 32-bit binaries and `database/`, not `x64/`)* and optional standalone DLC folders via **`+ Separate DLC Folder`**.
    - The installer automatically detects **GOG vs. Steam `v1.3.1.2`** and bundled DLCs, rebases the 6 PE32 binaries on-device (no PC helper script needed), and applies smart defaults (**`0.82×` Extra Large 1080p UI scale**, **Shader Precompile On**, and safe GPU/driver defaults).
-4. **Save Backup & Restore (`Saves & DLC`):** Because Android deletes `Android/data/...` folders when an app is uninstalled, use **Export Saves (Backup)** in **Saves & DLC** to back up your `save/` folder anywhere on your device or SD card, and **Import Saves (Restore)** whenever reinstalling or switching editions/storage.
+4. **Save Backup, Auto-Backup & Updates:**
+   - **Auto-Backup Saves (`Saves & DLC`):** Pick a persistent folder (e.g. `Documents` or SD card) via Android's Storage Access Framework to mirror `save/` incrementally on game exit, so uninstalling never loses characters. Manual **Export Saves** / **Import Saves** remain available anytime.
+   - **1-Tap In-App APK Updater:** When the launcher top-bar pill pulses **`● Update Available`**, tap it to view the release's **What's New** patch notes, download the verified APK in-app with a progress bar, and install in-place without losing game files or saves *(with a GitHub browser fallback)*.
 
 ![Open Grim Dawn Title-Screen Launcher](docs/screenshots/launcher_home.png)
 *Elden Native–inspired Title-Screen Launcher with bespoke dark-fantasy artwork, `GOG | STEAM` edition pill, top-bar `Up To Date` / pulsing `● Update Available` notifier, and `Logs` shortcut.*
@@ -138,7 +140,7 @@ The drawer displays the live **`FPS | Driver`** subtitle at top-left, 5 vertical
 
 | Section | What's Inside |
 |---|---|
-| **Display & Graphics** | **Quick Presets** (`Low (Budget)`, `Medium (Balanced)`, `High (Flagship)`), **UI Font** selector, **Upscaler**, **OLED Grading** (7 presets), **Colorblind Filter** (`Protanopia`/`Deuteranopia`/`Tritanopia`), **Anisotropic Filtering** (`8x`/`16x Forced`), **RCAS Sharpening**, **Pre-UI Subpixel Edge AA**, **Emissive Bloom**, and **2x Shadow Map Resolution (Next Launch)** |
+| **Display & Graphics** | **Quick Profiles** (`Low (30 FPS / Mali)`, `Battery (40 FPS)`, `Balanced (60 FPS)`, `Max (120 Hz)`), **UI Font** selector, **Render Resolution** (`Native`, `83%`, `67%`, auto-paired with **Upscaler**), **Upscaler**, **OLED Grading** (7 presets), **Colorblind Filter** (`Protanopia`/`Deuteranopia`/`Tritanopia`), **Anisotropic Filtering** (`8x`/`16x Forced`), **RCAS Sharpening**, **Pre-UI Subpixel Edge AA**, **Emissive Bloom**, and **2x Shadow Map Resolution (Next Launch)** |
 | **Performance & Driver** | **FPS Cap**, **Present Mode** (`FIFO` / `Mailbox`), **Performance Overlay**, **Hide Top-Corner Menu Pill**, **Force Software BC1-BC5 Decode (Mali Test)** & **Half-Res Software BC Textures (4x Less RAM)**, active Vulkan driver info (**System Default** vs custom **AdrenoTools / Turnip**), **Download Latest Turnip**, **Import `.zip` (Setup)**, **Apply & Restart Game**, **Refresh Driver List**, and **Safe Vulkan Mode (No Pipeline Cache)** |
 | **Controls & Camera** | **Camera & Dash Smoothing** (`Off`, `Standard`, `Extra Smooth`), **Virtual Mouse Mode (`R3`)** toggle, **Controller Rumble / Haptics** (`Off`, `Hits Only`, `Combat & Actions`, `Low`/`Medium`/`High` strength, `Test Rumble`), and **Controller Shortcuts** reference |
 | **Audio** | **Sound Profile** presets (`Original`, `Handheld`, `Headphones`, `Night`), plus real-time sliders for **Dialogue Boost** (`1.0×` – `3.0×`), **Ambient Ducking Floor** (`15%` – `100%`), and **3D Distance Rolloff** (`0.5×` – `2.5×`) |
@@ -164,7 +166,7 @@ Because Grim Dawn's legacy Direct3D 11 engine is often **CPU / draw-call bound**
 | **SGSR v2 (Temporal)** | Two-pass temporal upscaler combining history accumulation with depth/motion | Better temporal stability and reduced shimmering at lower render scales (`67%` / `50%`) | Higher bandwidth/GPU pass cost than v1; may show faint ghosting on fast camera dashes |
 
 ### Companion Graphics Toggles
-- **3D Render Scale:** Currently locked at **`100% Native`** for visual stability across custom drivers and post-processing passes.
+- **Render Resolution (`Native`, `83%`, `67%`):** One-tap resolution selector inside **Display & Graphics** that preserves your display's aspect ratio, writes `options.txt`, and automatically pairs **`SGSR v1`** below Native (with an inline **`Apply Resolution & Restart`** button).
 - **OLED Grading Mode (7 presets):** `Off`, `OLED Rich`, `Filmic ACES`, `Gothic Contrast` (cool shadows), `Warm Torchlight` (golden fire/amber highlights), `Vibrant ARPG` (punchy loot & spells), and `Grimdark Noir` (desaturated bleach-bypass). Eliminates dark-zone banding and deepens blacks for OLED displays like the Odin 3 Portal.
 - **Colorblind Filter (`Off`, `Protanopia`, `Deuteranopia`, `Tritanopia`):** Linear-light LMS Daltonization to make loot rarity colors and enemy AoEs easier to distinguish.
 - **Pre-UI Subpixel Edge AA & Emissive Bloom (Opt-In, Default Off):** Optional edge-aware anti-aliasing for foliage/armor and a soft thresholded glow for spells, shrines, and torches — both run *before* UI compositing so HUD text stays razor sharp, with zero extra cost when disabled.

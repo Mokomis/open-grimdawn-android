@@ -291,6 +291,10 @@ final class OgdUpdateBadge {
             } else if (t.startsWith("- ") || t.startsWith("* ")) {
                 t = "\u2022 " + t.substring(2).trim();
             }
+            /* Avoid duplicating the dialog's gold "What's New" header */
+            if (out.length() == 0 && t.equalsIgnoreCase("What's New")) {
+                continue;
+            }
             /* Strip simple inline emphasis/code wrappers */
             t = t.replace("**", "").replace("__", "").replace("`", "");
             out.append(t).append('\n');
