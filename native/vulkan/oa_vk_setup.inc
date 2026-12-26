@@ -103,32 +103,63 @@ static int init_vulkan(void) {
 #ifndef __APPLE__
     logf_("VK_DRIVER_LOADER: %s", ogd_vk_driver_status());
 #endif
+    extern int ogd_safe_vulkan(void);
+    int safe_vk = ogd_safe_vulkan();
     gipa = (PFN_vkGetInstanceProcAddr)GetProcAddress(lib, "vkGetInstanceProcAddr");
+    if (!gipa) { logf_("vkGetInstanceProcAddr not found"); return 0; }
     create = (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
-    app.apiVersion = VK_API_VERSION_1_3;
+    if (!create) { logf_("vkCreateInstance not found"); return 0; }
+    uint32_t inst_ver = VK_API_VERSION_1_1;
+    PFN_vkEnumerateInstanceVersion enum_inst_ver = (PFN_vkEnumerateInstanceVersion)gipa(NULL, "vkEnumerateInstanceVersion");
+    if (enum_inst_ver) {
+        uint32_t queried = 0;
+        if (enum_inst_ver(&queried) == VK_SUCCESS && queried >= VK_API_VERSION_1_0) {
+            inst_ver = queried;
+        }
+    }
+    uint32_t req_api = (inst_ver < VK_API_VERSION_1_3) ? inst_ver : VK_API_VERSION_1_3;
+    if (safe_vk && req_api > VK_API_VERSION_1_1) {
+        req_api = VK_API_VERSION_1_1;
+    }
+    app.apiVersion = req_api;
     app.pApplicationName = "Open Grim Dawn";
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = 2;
     ici.ppEnabledExtensionNames = IEXT;
-    PFN_vkEnumerateInstanceExtensionProperties instance_extensions=(PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL,"vkEnumerateInstanceExtensionProperties");
-    int instance_maintenance=0,instance_cap2=0;
-    uint32_t instance_count=0;
-    if(instance_extensions && instance_extensions(NULL,&instance_count,NULL)==VK_SUCCESS && instance_count){
-        VkExtensionProperties *available=calloc(instance_count,sizeof(*available));
-        if(available && instance_extensions(NULL,&instance_count,available)==VK_SUCCESS){
-            for(uint32_t j=0;j<instance_count;++j){
-                instance_maintenance|=!strcmp(available[j].extensionName,VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
-                instance_cap2|=!strcmp(available[j].extensionName,VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+    int instance_maintenance = 0, instance_cap2 = 0;
+    if (!safe_vk) {
+        PFN_vkEnumerateInstanceExtensionProperties instance_extensions=(PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL,"vkEnumerateInstanceExtensionProperties");
+        uint32_t instance_count=0;
+        if(instance_extensions && instance_extensions(NULL,&instance_count,NULL)==VK_SUCCESS && instance_count){
+            VkExtensionProperties *available=calloc(instance_count,sizeof(*available));
+            if(available && instance_extensions(NULL,&instance_count,available)==VK_SUCCESS){
+                for(uint32_t j=0;j<instance_count;++j){
+                    instance_maintenance|=!strcmp(available[j].extensionName,VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+                    instance_cap2|=!strcmp(available[j].extensionName,VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+                }
             }
+            free(available);
         }
-        free(available);
+        if(instance_maintenance && instance_cap2) {
+            IEXT[ici.enabledExtensionCount++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
+            IEXT[ici.enabledExtensionCount++] = VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME;
+        }
     }
-    if(instance_maintenance && instance_cap2) {
-        IEXT[ici.enabledExtensionCount++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
-        IEXT[ici.enabledExtensionCount++] = VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME;
+    logf_("VK_INIT: inst=%u.%u req=%u.%u exts=%u safe_vulkan=%d",
+          VK_API_VERSION_MAJOR(inst_ver), VK_API_VERSION_MINOR(inst_ver),
+          VK_API_VERSION_MAJOR(req_api), VK_API_VERSION_MINOR(req_api),
+          ici.enabledExtensionCount, safe_vk);
+    VkResult ci_res = create(&ici, NULL, &g_instance);
+    if (ci_res != VK_SUCCESS && (req_api > VK_API_VERSION_1_1 || ici.enabledExtensionCount > 2)) {
+        logf_("VK_INIT: vkCreateInstance failed res=%d; retrying with 1.1 + base exts", (int)ci_res);
+        app.apiVersion = VK_API_VERSION_1_1;
+        ici.enabledExtensionCount = 2;
+        instance_maintenance = 0;
+        instance_cap2 = 0;
+        ci_res = create(&ici, NULL, &g_instance);
     }
-
-    if (create(&ici, NULL, &g_instance)) { logf_("vkCreateInstance failed"); return 0; }
+    if (ci_res != VK_SUCCESS) { logf_("vkCreateInstance failed res=%d", (int)ci_res); return 0; }
+    logf_("VK_INIT: vkCreateInstance ok");
 #define X(f) p##f = (PFN_##f)gipa(g_instance, #f);
     VK_FUNCS(X)
 #undef X
@@ -148,8 +179,6 @@ static int init_vulkan(void) {
     g_is_mali = (prop.vendorID == 0x13B5u);
     logf_("GPU %s vendor=0x%x mali=%d api %u.%u", prop.deviceName, prop.vendorID, g_is_mali,
           VK_API_VERSION_MAJOR(prop.apiVersion), VK_API_VERSION_MINOR(prop.apiVersion));
-    extern int ogd_safe_vulkan(void);
-    int safe_vk = ogd_safe_vulkan();
     if (prop.apiVersion >= VK_API_VERSION_1_2 && pvkGetPhysicalDeviceProperties2) {
         VkPhysicalDeviceDriverProperties drv = {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES

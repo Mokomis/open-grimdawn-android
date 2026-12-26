@@ -27,6 +27,7 @@ void ogd_vmouse_set(int enabled) __attribute__((weak));
 void ogd_android_get_mouse(int *x, int *y, unsigned char buttons[3]) __attribute__((weak));
 int  ogd_get_buf_width(void) __attribute__((weak));
 int  ogd_get_buf_height(void) __attribute__((weak));
+void ogd_android_get_game_size(int *out_w, int *out_h) __attribute__((weak));
 int  ogd_touch_ctrl_render_state(OgdTouchRenderState *out) __attribute__((weak));
 const char *ogd_vk_driver_label(void) __attribute__((weak));
 const char *ogd_vk_driver_reported(void) __attribute__((weak));
@@ -678,6 +679,34 @@ void draw_moving_progress_bar(float frac, bool running, float height, const char
             }
         }
     }
+}
+
+static void game_to_fb_coords(int gx, int gy, float *out_x, float *out_y) {
+    int gw = 0, gh = 0;
+    if (ogd_android_get_game_size) {
+        ogd_android_get_game_size(&gw, &gh);
+    }
+    if (gw <= 0 || gh <= 0 || g_fb_w <= 0 || g_fb_h <= 0 || (gw == g_fb_w && gh == g_fb_h)) {
+        *out_x = (float)gx;
+        *out_y = (float)gy;
+        return;
+    }
+    float sx = (float)g_fb_w / (float)gw;
+    float sy = (float)g_fb_h / (float)gh;
+    float scale = (sx < sy) ? sx : sy;
+    float vp_w = (float)gw * scale;
+    float vp_h = (float)gh * scale;
+    float vp_x = ((float)g_fb_w - vp_w) * 0.5f;
+    float vp_y = ((float)g_fb_h - vp_h) * 0.5f;
+    *out_x = vp_x + (float)gx * scale;
+    *out_y = vp_y + (float)gy * scale;
+}
+
+static void surface_to_fb_coords(float sx, float sy, float *out_x, float *out_y) {
+    int bw = ogd_get_buf_width ? ogd_get_buf_width() : g_fb_w;
+    int bh = ogd_get_buf_height ? ogd_get_buf_height() : g_fb_h;
+    *out_x = (bw > 0) ? (sx * (float)g_fb_w / (float)bw) : sx;
+    *out_y = (bh > 0) ? (sy * (float)g_fb_h / (float)bh) : sy;
 }
 
 void draw_gold_cursor(float vx, float vy) {
@@ -1716,7 +1745,9 @@ void draw_menu_overlay() {
 
     float vx = 0.0f, vy = 0.0f;
     if (ogd_vmouse_get && ogd_vmouse_get(&vx, &vy)) {
-        draw_gold_cursor(vx, vy);
+        float cx = vx, cy = vy;
+        surface_to_fb_coords(vx, vy, &cx, &cy);
+        draw_gold_cursor(cx, cy);
     }
 }
 
@@ -2051,14 +2082,21 @@ int ogd_imgui_build_c_frame(OgdImFrame *out_frame) {
         if (!g_cfg.hide_corner_pills && !g_in_game && g_update_label[0] != '\0' && draw_update_pill()) {
             snprintf(url_to_open, sizeof(url_to_open), "%s", g_update_url);
         }
-        if (g_cfg.always_show_cursor && !(ogd_vmouse_get && ogd_vmouse_get(nullptr, nullptr)) &&
-            ogd_android_get_mouse) {
+        float vx = 0.0f, vy = 0.0f;
+        bool vm_active = (ogd_vmouse_get && ogd_vmouse_get(&vx, &vy));
+        if (vm_active) {
+            int gw = 0, gh = 0;
+            if (ogd_android_get_game_size) ogd_android_get_game_size(&gw, &gh);
+            if (gw > 0 && gh > 0 && (gw != g_fb_w || gh != g_fb_h)) {
+                float cx = vx, cy = vy;
+                surface_to_fb_coords(vx, vy, &cx, &cy);
+                draw_gold_cursor(cx, cy);
+            }
+        } else if (g_cfg.always_show_cursor && ogd_android_get_mouse) {
             int mx = 0, my = 0;
             ogd_android_get_mouse(&mx, &my, nullptr);
-            int bw = ogd_get_buf_width ? ogd_get_buf_width() : g_fb_w;
-            int bh = ogd_get_buf_height ? ogd_get_buf_height() : g_fb_h;
-            float cx = (bw > 0) ? ((float)mx * (float)g_fb_w / (float)bw) : (float)mx;
-            float cy = (bh > 0) ? ((float)my * (float)g_fb_h / (float)bh) : (float)my;
+            float cx = 0.0f, cy = 0.0f;
+            game_to_fb_coords(mx, my, &cx, &cy);
             draw_gold_cursor(cx, cy);
         }
         draw_touch_controls();

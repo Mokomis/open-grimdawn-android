@@ -467,6 +467,22 @@ static void ogd_surface_to_game(int sx, int sy, int *out_gx, int *out_gy)
     *out_gx = oa_viewport_input(sx, vp.x, vp.width, gw);
     *out_gy = oa_viewport_input(sy, vp.y, vp.height, gh);
 }
+
+static void ogd_game_to_surface(int gx, int gy, int *out_sx, int *out_sy)
+{
+    int vw = (g_app && g_app->window) ? ANativeWindow_getWidth(g_app->window) : atomic_load_explicit(&g_buf_width, memory_order_relaxed);
+    int vh = (g_app && g_app->window) ? ANativeWindow_getHeight(g_app->window) : atomic_load_explicit(&g_buf_height, memory_order_relaxed);
+    int gw = atomic_load_explicit(&g_game_w, memory_order_acquire);
+    int gh = atomic_load_explicit(&g_game_h, memory_order_acquire);
+    if (gw <= 0 || gh <= 0 || vw <= 0 || vh <= 0 || (gw == vw && gh == vh)) {
+        *out_sx = gx;
+        *out_sy = gy;
+        return;
+    }
+    OaViewport vp = oa_centered_viewport(vw, vh, gw, gh);
+    *out_sx = vp.x + (int)((float)gx * (float)vp.width / (float)gw + 0.5f);
+    *out_sy = vp.y + (int)((float)gy * (float)vp.height / (float)gh + 0.5f);
+}
 static atomic_int g_vmouse_on = 0;
 static atomic_int g_vmouse_ix = 960;
 static atomic_int g_vmouse_iy = 540;
@@ -2620,20 +2636,24 @@ static int32_t ogd_on_input_event(struct android_app *app, AInputEvent *event)
                     if (on) {
                         int mx = 0, my = 0;
                         ogd_android_get_mouse(&mx, &my, NULL);
-                        if (mx <= 0 && my <= 0) {
-                            mx = bw / 2;
-                            my = bh / 2;
+                        int sx = bw / 2, sy = bh / 2;
+                        if (mx > 0 || my > 0) {
+                            ogd_game_to_surface(mx, my, &sx, &sy);
                         }
-                        g_vmouse_x = (float)mx;
-                        g_vmouse_y = (float)my;
-                        atomic_store_explicit(&g_vmouse_ix, mx, memory_order_relaxed);
-                        atomic_store_explicit(&g_vmouse_iy, my, memory_order_relaxed);
+                        if (sx < 0) sx = 0;
+                        if (sy < 0) sy = 0;
+                        if (sx >= bw) sx = bw - 1;
+                        if (sy >= bh) sy = bh - 1;
+                        g_vmouse_x = (float)sx;
+                        g_vmouse_y = (float)sy;
+                        atomic_store_explicit(&g_vmouse_ix, sx, memory_order_relaxed);
+                        atomic_store_explicit(&g_vmouse_iy, sy, memory_order_relaxed);
                         g_pad_lx = 0; g_pad_ly = 0; g_pad_rx = 0; g_pad_ry = 0;
                         ogd_push_pad();
-                        if (ogd_imgui_is_open()) ogd_imgui_on_mouse((float)mx, (float)my, 0, 0);
+                        if (ogd_imgui_is_open()) ogd_imgui_on_mouse((float)sx, (float)sy, 0, 0);
                         else {
-                            int gx = mx, gy = my;
-                            ogd_surface_to_game(mx, my, &gx, &gy);
+                            int gx = sx, gy = sy;
+                            ogd_surface_to_game(sx, sy, &gx, &gy);
                             rt_android_mouse_move(gx, gy);
                         }
                     } else {
