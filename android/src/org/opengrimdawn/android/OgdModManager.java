@@ -96,6 +96,75 @@ final class OgdModManager {
         return new RainbowStatus(false, false, 0, "Not Installed");
     }
 
+    static String installRainbowFiles(Context ctx, List<Uri> uris, File gameRoot) throws IOException {
+        if (gameRoot == null) throw new IOException("No game install folder selected.");
+        if (uris == null || uris.isEmpty()) throw new IOException("No Rainbow Filter files selected.");
+        if (uris.size() == 1) {
+            Uri single = uris.get(0);
+            String name = OgdDriverManager.queryDisplayName(ctx, single);
+            if (isZipFileOrName(ctx, single, name)) {
+                return installRainbowZip(ctx, single, gameRoot);
+            }
+        }
+        File settingsRoot = new File(gameRoot, SETTINGS_DIR);
+        if (!settingsRoot.exists() && !settingsRoot.mkdirs()) {
+            throw new IOException("Could not create settings folder: " + settingsRoot.getAbsolutePath());
+        }
+        File disabledDir = new File(settingsRoot, "text_en" + DISABLED_SUFFIX);
+        if (disabledDir.exists()) deleteRecursive(disabledDir);
+        File textEnDir = new File(settingsRoot, "text_en");
+        if (!textEnDir.exists() && !textEnDir.mkdirs()) {
+            throw new IOException("Could not create folder: " + textEnDir.getAbsolutePath());
+        }
+        String textEnCanon = textEnDir.getCanonicalPath();
+        ContentResolver cr = ctx.getContentResolver();
+        byte[] buf = new byte[16384];
+        int copied = 0;
+        for (int i = 0; i < uris.size(); ++i) {
+            Uri uri = uris.get(i);
+            String rawName = OgdDriverManager.queryDisplayName(ctx, uri);
+            String cleanName = sanitizeTxtFilename(rawName, i);
+            File outFile = new File(textEnDir, cleanName);
+            ensureUnderRoot(textEnCanon, outFile);
+            try (InputStream raw = cr.openInputStream(uri)) {
+                if (raw == null) throw new IOException("Could not open selected file: " + cleanName);
+                try (InputStream in = new BufferedInputStream(raw);
+                     OutputStream out = new FileOutputStream(outFile)) {
+                    copyStream(in, out, buf);
+                }
+            }
+            copied++;
+        }
+        return "Installed Rainbow Filter (" + copied + " .txt file" + (copied == 1 ? "" : "s")
+                + " into settings/text_en/).";
+    }
+
+    private static boolean isZipFileOrName(Context ctx, Uri uri, String name) {
+        if (name != null && name.toLowerCase(Locale.US).endsWith(".zip")) return true;
+        try (InputStream in = ctx.getContentResolver().openInputStream(uri)) {
+            if (in == null) return false;
+            byte[] magic = new byte[4];
+            int n = in.read(magic);
+            return n == 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static String sanitizeTxtFilename(String raw, int index) {
+        String s = (raw == null) ? "" : raw.trim().replace('\\', '/');
+        int slash = s.lastIndexOf('/');
+        if (slash >= 0) s = s.substring(slash + 1);
+        s = s.replace("\0", "");
+        if (s.isEmpty() || ".".equals(s) || "..".equals(s)) {
+            s = "tags_rainbow_" + (index + 1) + ".txt";
+        }
+        if (!s.toLowerCase(Locale.US).endsWith(".txt")) {
+            s = s + ".txt";
+        }
+        return s;
+    }
+
     static String installRainbowZip(Context ctx, Uri zipUri, File gameRoot) throws IOException {
         if (gameRoot == null) throw new IOException("No game install folder selected.");
         File tmp = copyUriToTempFile(ctx, zipUri, "rainbow_import");

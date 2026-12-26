@@ -1112,7 +1112,7 @@ public final class OgdSetupActivity extends Activity {
 
     private void renderModsPage() {
         attachSubPageChrome("Mods & Rainbow Filter",
-                "Import user-supplied .zip mods into " + selectedEdition.displayName() + " without bundling any game files.");
+                "Import user-supplied .zip mods or .zip/.txt Rainbow Filter files (grimraynbow.com) into " + selectedEdition.displayName() + ".");
         int gap = OgdDialogs.dp(this, 8);
 
         manageStatusView = makeStatusText();
@@ -1131,10 +1131,10 @@ public final class OgdSetupActivity extends Activity {
         rbRow.addView(rbLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
 
         Button rbInstallBtn = new Button(this);
-        rbInstallBtn.setText("Install Rainbow ZIP");
+        rbInstallBtn.setText("Install Rainbow (.zip/.txt)");
         OgdDialogs.styleChoiceButton(rbInstallBtn, false);
         rbInstallBtn.setEnabled(!busy);
-        rbInstallBtn.setOnClickListener(v -> openDriverPicker(REQ_INSTALL_RAINBOW_ZIP));
+        rbInstallBtn.setOnClickListener(v -> openRainbowPicker());
         LinearLayout.LayoutParams rbilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
         rbilp.leftMargin = gap;
         rbRow.addView(rbInstallBtn, rbilp);
@@ -2374,10 +2374,10 @@ public final class OgdSetupActivity extends Activity {
         rbRow.addView(rbLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
 
         Button rbInstallBtn = new Button(this);
-        rbInstallBtn.setText("Install Rainbow ZIP");
+        rbInstallBtn.setText("Install Rainbow (.zip/.txt)");
         OgdDialogs.styleChoiceButton(rbInstallBtn, false);
         rbInstallBtn.setEnabled(!busy);
-        rbInstallBtn.setOnClickListener(v -> openDriverPicker(REQ_INSTALL_RAINBOW_ZIP));
+        rbInstallBtn.setOnClickListener(v -> openRainbowPicker());
         LinearLayout.LayoutParams rbilp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f);
         rbilp.leftMargin = gap;
         rbRow.addView(rbInstallBtn, rbilp);
@@ -2681,6 +2681,19 @@ public final class OgdSetupActivity extends Activity {
         startActivityForResult(intent, reqCode);
     }
 
+    private void openRainbowPicker() {
+        if (busy) return;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/zip", "application/x-zip-compressed", "text/plain", "application/octet-stream", "*/*"
+        });
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(intent, REQ_INSTALL_RAINBOW_ZIP);
+    }
+
     private void openDriverPicker(int reqCode) {
         if (busy) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -2703,7 +2716,22 @@ public final class OgdSetupActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (resultCode != RESULT_OK || data == null) return;
+        if (requestCode == REQ_INSTALL_RAINBOW_ZIP) {
+            List<Uri> uris = new ArrayList<>();
+            if (data.getClipData() != null) {
+                int count = data.getClipData().getItemCount();
+                for (int i = 0; i < count; i++) {
+                    Uri u = data.getClipData().getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (!uris.isEmpty()) startInstallRainbowFiles(uris);
+            return;
+        }
+        if (data.getData() == null) return;
         Uri uri = data.getData();
         if (requestCode == REQ_WIZARD_PRIMARY_TREE) {
             inspectFolderAsync(uri, false);
@@ -3268,6 +3296,22 @@ public final class OgdSetupActivity extends Activity {
                 finishManageTask("Imported & selected driver: " + info.displayName());
             } catch (Exception ex) {
                 finishManageTask("Driver import failed: " + ex.getMessage());
+            }
+        });
+    }
+
+    private void startInstallRainbowFiles(List<Uri> uris) {
+        if (selectedRoot == null) return;
+        final File root = selectedRoot;
+        busy = true;
+        renderUi();
+        if (manageStatusView != null) manageStatusView.setText("Installing Rainbow Filter...");
+        executor.execute(() -> {
+            try {
+                String msg = OgdModManager.installRainbowFiles(this, uris, root);
+                finishManageTask(msg);
+            } catch (Exception ex) {
+                finishManageTask("Rainbow Filter install failed: " + ex.getMessage());
             }
         });
     }
